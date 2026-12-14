@@ -436,7 +436,9 @@ jobs:
               --exclude cisco-sccfm-devkit \
               > "${requirements}"
             test -s "${requirements}"
-            pipx run --spec "pip-audit==${PIP_AUDIT_VERSION}" pip-audit \
+            # Called once per artifact; pipx refuses to reuse a cached environment whose
+            # interpreter sits under the runner's group- and world-writable /opt.
+            pipx run --no-cache --spec "pip-audit==${PIP_AUDIT_VERSION}" pip-audit \
               --strict \
               --no-deps \
               --disable-pip \
