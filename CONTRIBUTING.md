@@ -15,6 +15,8 @@ any real-time space e.g., Slack, Discord, etc.
 
 - [Reporting Issues](#reporting-issues)
 - [Sending Pull Requests](#sending-pull-requests)
+  - [Pull Request Checks](#pull-request-checks)
+- [Development Setup](#development-setup)
 - [Committing Changes](#committing-changes)
 - [Other Ways to Contribute](#other-ways-to-contribute)
 
@@ -31,11 +33,60 @@ possible, and, if possible, a test case.
 
 ## Sending Pull Requests
 
-Before sending a new pull request, take a look at existing pull requests and issues to see if the proposed change or fix
-has been discussed in the past, or if the change was already implemented but not yet released.
+We accept contributions as pull requests from forks. You don't need write access to the repository.
 
-We expect new pull requests to include tests for any affected behavior, and, as we follow semantic versioning, we may
-reserve breaking changes until the next major version release.
+Before sending a new pull request, take a look at existing pull requests and issues to see if the proposed change or fix
+has been discussed in the past, or if the change was already implemented but not yet released. For larger changes, open
+an issue first so we can agree on the approach.
+
+1. [Fork the repository](https://github.com/CiscoDevNet/sccfm-devkit/fork) and clone your fork:
+
+   ```bash
+   git clone https://github.com/<your-user>/sccfm-devkit.git
+   cd sccfm-devkit
+   git remote add upstream https://github.com/CiscoDevNet/sccfm-devkit.git
+   ```
+
+2. Create a branch from the latest `main`:
+
+   ```bash
+   git fetch upstream
+   git switch -c <short-description> upstream/main
+   ```
+
+3. Follow [Development Setup](#development-setup), make your change, and add tests for any behavior you change.
+
+4. Run the checks locally before pushing:
+
+   ```bash
+   pre-commit run --all-files
+   pytest
+   ```
+
+5. Commit using [Conventional Commits](#committing-changes), push the branch to your fork, and open a pull request
+   against `main` in `CiscoDevNet/sccfm-devkit`. Leave **Allow edits by maintainers** enabled.
+
+As we follow semantic versioning, we may reserve breaking changes until the next major version release.
+
+### Pull Request Checks
+
+To protect the project's release credentials, workflows on pull requests from forks wait for a maintainer to approve
+them. Until then your pull request shows "Workflows awaiting approval". Once approved, CI runs:
+
+- **lint-and-test**: workflow lint, dependency audit, license headers, `black`, `isort`, `mypy`, unit tests, Ansible
+  sanity, and building the Python package and Ansible collection.
+- **Rehearse release preparation**: a dry run of the release version bump. It publishes nothing.
+- **build-docs**: the documentation site build.
+- **PR Consistency Check**: consistency between the CLI, the core library, and the Ansible plugins. It runs only when
+  you change Python code.
+
+A pull request can be merged once the required checks pass and a code owner approves it.
+
+Tests that need a live SCCFM tenant don't run on pull requests. If your change needs them, a maintainer runs them
+against a sandbox before merging.
+
+Changes under `.github/workflows/`, or to the scripts that CI runs, get a stricter review. Change them only when your
+contribution needs it, and explain why in the pull request.
 
 ## Development Setup
 
