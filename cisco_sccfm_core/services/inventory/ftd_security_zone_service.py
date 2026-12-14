@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from scc_firewall_manager_sdk import ApiClient
 
@@ -29,13 +30,23 @@ class FtdSecurityZoneService:
     def __init__(self, config: ConfigLike) -> None:
         self._api_client: ApiClient = ApiClientFactory().build(config)
 
-    def list_security_zones(self, domain_uid: str) -> list[SecurityZone]:
+    def list_security_zones(
+        self,
+        *,
+        domain_uid: str,
+        limit: int = 50,
+        offset: int = 0,
+        query: str | None = None,
+    ) -> list[SecurityZone]:
         path = _SECURITY_ZONES_PATH.format(domain_uid=domain_uid)
+        query_params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if query is not None:
+            query_params["filter"] = query
         params = self._api_client.param_serialize(
             method="GET",
             resource_path=path,
             path_params=None,
-            query_params={"limit": 200},
+            query_params=query_params,
             header_params={"Accept": "application/json"},
             body=None,
             post_params=None,
@@ -44,7 +55,8 @@ class FtdSecurityZoneService:
             collection_formats=None,
         )
         response = self._api_client.call_api(*params)
-        response.read()
+        read_response: Callable[[], object] = response.read
+        read_response()
         data = json.loads(response.data)
         return [
             SecurityZone(
@@ -79,7 +91,8 @@ class FtdSecurityZoneService:
             collection_formats=None,
         )
         response = self._api_client.call_api(*params)
-        response.read()
+        read_response: Callable[[], object] = response.read
+        read_response()
         created = json.loads(response.data)
         return SecurityZone(
             id=created["id"],
@@ -94,13 +107,21 @@ class FtdSecurityZoneService:
         Ansible module, so the module doesn't reimplement this same lookup
         inline (which it used to, independently of this method).
         """
+        # A larger limit than the default page size: this lookup needs to
+        # scan every zone in the domain to find a name match, not just the
+        # first page.
         return next(
-            (z for z in self.list_security_zones(domain_uid) if z.name == name),
+            (
+                z
+                for z in self.list_security_zones(domain_uid=domain_uid, limit=200)
+                if z.name == name
+            ),
             None,
         )
 
     def get_or_create_security_zone(
         self,
+        *,
         domain_uid: str,
         name: str,
         interface_mode: InterfaceMode = "ROUTED",

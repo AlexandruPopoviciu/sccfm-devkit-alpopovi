@@ -105,6 +105,22 @@ EXAMPLES = r"""
     netmask: "255.255.255.0"
     enabled: true
     profile: default
+
+- name: Configure inside interface using shared authentication defaults
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+  tasks:
+    - name: Configure the interface
+      cisco.sccfm.configure_ftd_interface:
+        domain_uid: "{{ cdfmc_domain_uid }}"
+        device_name: "vftd-a"
+        interface_name: "GigabitEthernet0/1"
+        nameif: "inside"
+        ip_address: "11.11.11.10"
+        netmask: "255.255.255.0"
 """
 
 RETURN = r"""
@@ -170,7 +186,7 @@ def run_module() -> None:
 
     try:
         service = FtdPhysicalInterfaceService(config=config)
-        device_id = service.get_fmc_device_id(domain_uid, device_name)
+        device_id = service.get_fmc_device_id(domain_uid=domain_uid, device_name=device_name)
 
         ipv4 = Ipv4Config(address=ip_address, netmask=netmask) if ip_address else None
 

@@ -48,7 +48,7 @@ def test_list_security_zones_returns_zones() -> None:
         },
     )
 
-    result = service.list_security_zones("domain-uid")
+    result = service.list_security_zones(domain_uid="domain-uid")
 
     assert len(result) == 2
     assert result[0].name == "inside-zone"
@@ -95,7 +95,7 @@ def test_get_or_create_returns_existing_without_creating() -> None:
     )
     service._api_client.call_api.side_effect = side_effect
 
-    result = service.get_or_create_security_zone("domain-uid", "inside-zone")
+    result = service.get_or_create_security_zone(domain_uid="domain-uid", name="inside-zone")
 
     assert result.id == "zone-1"
     assert service._api_client.call_api.call_count == 1
@@ -131,7 +131,7 @@ def test_get_or_create_creates_when_not_found() -> None:
     )
     service._api_client.call_api.side_effect = side_effect
 
-    result = service.get_or_create_security_zone("domain-uid", "new-zone")
+    result = service.get_or_create_security_zone(domain_uid="domain-uid", name="new-zone")
 
     assert result.id == "zone-new"
     assert service._api_client.call_api.call_count == 2

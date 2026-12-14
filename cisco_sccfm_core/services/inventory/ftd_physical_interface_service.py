@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,7 +44,7 @@ class FtdPhysicalInterfaceService:
     def __init__(self, config: ConfigLike) -> None:
         self._api_client: ApiClient = ApiClientFactory().build(config)
 
-    def get_fmc_device_id(self, domain_uid: str, device_name: str) -> str:
+    def get_fmc_device_id(self, *, domain_uid: str, device_name: str) -> str:
         path = _DEVICE_RECORDS_PATH.format(domain_uid=domain_uid)
         params = self._api_client.param_serialize(
             method="GET",
@@ -58,24 +59,36 @@ class FtdPhysicalInterfaceService:
             collection_formats=None,
         )
         response = self._api_client.call_api(*params)
-        response.read()
+        read_response: Callable[[], object] = response.read
+        read_response()
         data = json.loads(response.data)
         items = data.get("items", [])
         if not items:
             raise ValueError(f"Device '{device_name}' not found in cdFMC domain '{domain_uid}'")
         return str(items[0]["id"])
 
-    def list_interfaces(self, domain_uid: str, device_id: str) -> list[FtdPhysicalInterface]:
+    def list_interfaces(
+        self,
+        *,
+        domain_uid: str,
+        device_id: str,
+        limit: int = 50,
+        offset: int = 0,
+        query: str | None = None,
+    ) -> list[FtdPhysicalInterface]:
         path = _PHYSICAL_INTERFACES_PATH.format(domain_uid=domain_uid, device_id=device_id)
+        # expanded=true is required to get full objects (including "mode")
+        # back from this list endpoint - without it FMC returns trimmed
+        # collection entries, which is why match.raw previously never
+        # carried "mode" at all.
+        query_params: dict[str, Any] = {"expanded": "true", "limit": limit, "offset": offset}
+        if query is not None:
+            query_params["filter"] = query
         params = self._api_client.param_serialize(
             method="GET",
             resource_path=path,
             path_params=None,
-            # expanded=true is required to get full objects (including
-            # "mode") back from this list endpoint - without it FMC returns
-            # trimmed collection entries, which is why match.raw previously
-            # never carried "mode" at all.
-            query_params={"expanded": "true", "limit": 100},
+            query_params=query_params,
             header_params={"Accept": "application/json"},
             body=None,
             post_params=None,
@@ -84,7 +97,8 @@ class FtdPhysicalInterfaceService:
             collection_formats=None,
         )
         response = self._api_client.call_api(*params)
-        response.read()
+        read_response: Callable[[], object] = response.read
+        read_response()
         data = json.loads(response.data)
         return [
             FtdPhysicalInterface(
@@ -100,7 +114,7 @@ class FtdPhysicalInterfaceService:
     def _resolve_interface(
         self, domain_uid: str, device_id: str, interface_name: str
     ) -> FtdPhysicalInterface:
-        interfaces = self.list_interfaces(domain_uid, device_id)
+        interfaces = self.list_interfaces(domain_uid=domain_uid, device_id=device_id)
         match = next((i for i in interfaces if i.name == interface_name), None)
         if match is None:
             available = [i.name for i in interfaces]
@@ -232,7 +246,8 @@ class FtdPhysicalInterfaceService:
             collection_formats=None,
         )
         response = self._api_client.call_api(*params)
-        response.read()
+        read_response: Callable[[], object] = response.read
+        read_response()
         updated: dict[str, Any] = json.loads(response.data) if response.data else {}
         if "id" not in updated:
             # A 2xx response without the resource's "id" means the write was

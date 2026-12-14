@@ -41,7 +41,7 @@ def test_get_fmc_device_id_returns_id() -> None:
     service = _make_service()
     _mock_response(service, {"items": [{"id": "fmc-device-123", "name": "vftd-a"}]})
 
-    result = service.get_fmc_device_id("domain-uid", "vftd-a")
+    result = service.get_fmc_device_id(domain_uid="domain-uid", device_name="vftd-a")
 
     assert result == "fmc-device-123"
 
@@ -51,7 +51,7 @@ def test_get_fmc_device_id_raises_when_not_found() -> None:
     _mock_response(service, {"items": []})
 
     try:
-        service.get_fmc_device_id("domain-uid", "missing-device")
+        service.get_fmc_device_id(domain_uid="domain-uid", device_name="missing-device")
         assert False, "Expected ValueError"
     except ValueError as e:
         assert "missing-device" in str(e)
@@ -74,7 +74,7 @@ def test_list_interfaces_returns_interfaces() -> None:
         },
     )
 
-    result = service.list_interfaces("domain-uid", "device-id")
+    result = service.list_interfaces(domain_uid="domain-uid", device_id="device-id")
 
     assert len(result) == 2
     assert result[1].ifname == "inside"

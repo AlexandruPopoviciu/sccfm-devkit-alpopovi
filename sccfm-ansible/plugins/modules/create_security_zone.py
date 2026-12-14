@@ -79,6 +79,19 @@ EXAMPLES = r"""
     ip_address: "11.11.11.10"
     netmask: "255.255.255.0"
     security_zone_uid: "{{ inside_zone_result.security_zone.id }}"
+
+- name: Create security zone using shared authentication defaults
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+  tasks:
+    - name: Create the zone
+      cisco.sccfm.create_security_zone:
+        domain_uid: "{{ cdfmc_domain_uid }}"
+        name: "inside-zone"
+        interface_mode: ROUTED
 """
 
 RETURN = r"""
