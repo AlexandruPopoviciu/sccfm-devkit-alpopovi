@@ -10,8 +10,10 @@ action_groups:
     - change_asa_boot_image
     - change_asa_local_password
     - clear_asa_shun
+    - clone_cdfmc_access_policy
     - configure_ftd_interface
     - create_access_rule
+    - create_cdfmc_access_policy
     - create_network_group
     - create_security_zone
     - delete_access_rule

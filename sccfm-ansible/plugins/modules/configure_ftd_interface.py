@@ -138,8 +138,6 @@ try:
 except ImportError as exc:
     record_import_error(exc)
     ApiException = RuntimeError
-    NotFoundError = LookupError
-    FtdConfigureManagerError = ValueError
 
 from ..module_utils.config import base_argument_spec, create_config
 

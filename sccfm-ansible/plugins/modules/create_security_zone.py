@@ -110,8 +110,6 @@ try:
 except ImportError as exc:
     record_import_error(exc)
     ApiException = RuntimeError
-    NotFoundError = LookupError
-    FtdConfigureManagerError = ValueError
 
 from ..module_utils.config import base_argument_spec, create_config
 
@@ -146,6 +144,16 @@ def run_module() -> None:
         existing = service.find_security_zone_by_name(domain_uid, name)
 
         if existing is not None:
+            if existing.interface_mode != interface_mode:
+                module.fail_json(
+                    msg=(
+                        f"Security zone '{name}' already exists with interface_mode "
+                        f"'{existing.interface_mode}', which does not match the requested "
+                        f"'{interface_mode}'. This module does not change an existing "
+                        f"zone's interface_mode."
+                    )
+                )
+                return
             module.exit_json(
                 changed=False,
                 msg=f"Security zone '{name}' already exists",
@@ -161,7 +169,7 @@ def run_module() -> None:
             module.exit_json(
                 changed=True,
                 msg=f"Would create security zone '{name}'",
-                security_zone={},
+                security_zone={"id": None, "name": name, "interface_mode": interface_mode},
             )
             return
 

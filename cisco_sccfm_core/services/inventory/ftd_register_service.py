@@ -7,6 +7,7 @@ from __future__ import annotations
 import time
 
 from scc_firewall_manager_sdk import (
+    ApiException,
     CdoTransaction,
     ConnectivityState,
     Device,
@@ -22,6 +23,13 @@ from cisco_sccfm_core.types import ConfigLike
 
 _ONLINE_POLL_INTERVAL_SEC = 30
 _ONLINE_TIMEOUT_SEC = 1800
+_TERMINAL_FAILURE_STATES = frozenset(
+    {
+        ConnectivityState.BAD_CREDENTIALS,
+        ConnectivityState.UNREACHABLE,
+        ConnectivityState.NEW_CERT_DETECTED,
+    }
+)
 
 
 class FtdRegisterService:
@@ -62,11 +70,25 @@ class FtdRegisterService:
 
     def _wait_for_online(self, device_uid: str) -> Device:
         deadline = time.monotonic() + _ONLINE_TIMEOUT_SEC
-        while time.monotonic() < deadline:
-            device = self.inventory_api.get_device(device_uid=device_uid)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                device = self.inventory_api.get_device(device_uid=device_uid)
+            except ApiException:
+                # A single poll failing transiently should not abort the
+                # whole wait - keep retrying until the deadline.
+                time.sleep(min(_ONLINE_POLL_INTERVAL_SEC, remaining))
+                continue
             if device.connectivity_state == ConnectivityState.ONLINE:
                 return device
-            time.sleep(_ONLINE_POLL_INTERVAL_SEC)
+            if device.connectivity_state in _TERMINAL_FAILURE_STATES:
+                raise RuntimeError(
+                    f"Device {device_uid} will never reach ONLINE: connectivity state "
+                    f"is '{device.connectivity_state}'"
+                )
+            time.sleep(min(_ONLINE_POLL_INTERVAL_SEC, remaining))
         raise TimeoutError(
             f"Device {device_uid} did not reach ONLINE state within {_ONLINE_TIMEOUT_SEC}s"
         )

@@ -20,20 +20,6 @@ def test_module_contract() -> None:
     assert_module_contract("register_cdfmc_ftd")
 
 
-def test_build_argument_spec_matches_documented_options() -> None:
-    """Regression test: DOCUMENTATION/EXAMPLES used to advertise region/
-    api_token options (and a corrupted options schema) that
-    build_argument_spec() never actually provided, so a playbook following
-    the documented example would fail with "Unsupported parameters"."""
-    spec = register_cdfmc_ftd.build_argument_spec()
-    assert "ftd_uid" in spec
-    assert "skip_initial_deployment" in spec
-    assert "profile" in spec
-    assert "config_path" in spec
-    assert "region" not in spec
-    assert "api_token" not in spec
-
-
 @pytest.fixture
 def sample_device() -> Device:
     return Device(

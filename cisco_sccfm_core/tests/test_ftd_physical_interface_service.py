@@ -21,6 +21,7 @@ def _make_service() -> FtdPhysicalInterfaceService:
 
 def _mock_response(service: FtdPhysicalInterfaceService, data: object) -> None:
     response = MagicMock()
+    response.status = 200
     response.data = json.dumps(data).encode()
     service._api_client.param_serialize.return_value = (
         "GET",
@@ -55,6 +56,25 @@ def test_get_fmc_device_id_raises_when_not_found() -> None:
         assert False, "Expected ValueError"
     except ValueError as e:
         assert "missing-device" in str(e)
+
+
+def test_get_fmc_device_id_raises_when_multiple_matches() -> None:
+    service = _make_service()
+    _mock_response(
+        service,
+        {
+            "items": [
+                {"id": "fmc-device-1", "name": "vftd-a"},
+                {"id": "fmc-device-2", "name": "vftd-a"},
+            ]
+        },
+    )
+
+    try:
+        service.get_fmc_device_id(domain_uid="domain-uid", device_name="vftd-a")
+        assert False, "Expected ValueError"
+    except ValueError as e:
+        assert "Multiple devices" in str(e)
 
 
 def test_list_interfaces_returns_interfaces() -> None:
@@ -223,6 +243,83 @@ def test_configure_interface_raises_when_write_not_applied() -> None:
         assert False, "Expected RuntimeError"
     except RuntimeError as e:
         assert "did not contain the updated interface's 'id'" in str(e)
+
+
+def test_resolve_interface_walks_every_page() -> None:
+    service = _make_service()
+    full_page = {
+        "items": [
+            {"id": f"iface-{i}", "name": f"GigabitEthernet0/{i}", "ifname": "", "enabled": False}
+            for i in range(100)
+        ]
+    }
+    last_page = {
+        "items": [
+            {
+                "id": "iface-last",
+                "name": "GigabitEthernet0/200",
+                "ifname": "inside",
+                "enabled": True,
+                "mode": "NONE",
+            }
+        ]
+    }
+    responses = [full_page, last_page]
+    idx = 0
+
+    def side_effect(*_args: object, **_kwargs: object) -> MagicMock:
+        nonlocal idx
+        response = MagicMock()
+        response.status = 200
+        response.data = json.dumps(responses[idx]).encode()
+        idx += 1
+        return response
+
+    service._api_client.param_serialize.return_value = (
+        "GET",
+        "/path",
+        {},
+        {},
+        {},
+        None,
+        None,
+        None,
+        [],
+        None,
+    )
+    service._api_client.call_api.side_effect = side_effect
+
+    needs_update, match = service.diff_interface(
+        "domain-uid", "device-id", "GigabitEthernet0/200", nameif="inside", enabled=True
+    )
+
+    assert match.id == "iface-last"
+    assert needs_update is False
+    assert service._api_client.call_api.call_count == 2
+
+
+def test_diff_interface_treats_equivalent_netmask_forms_as_no_change() -> None:
+    service = _make_service()
+    existing_raw = {
+        "id": "iface-2",
+        "name": "GigabitEthernet0/1",
+        "ifname": "inside",
+        "enabled": True,
+        "mode": "NONE",
+        "ipv4": {"static": {"address": "11.11.11.10", "netmask": "24"}},
+    }
+    _mock_response(service, {"items": [existing_raw]})
+
+    needs_update, _ = service.diff_interface(
+        "domain-uid",
+        "device-id",
+        "GigabitEthernet0/1",
+        nameif="inside",
+        ipv4=Ipv4Config(address="11.11.11.10", netmask="255.255.255.0"),
+        enabled=True,
+    )
+
+    assert needs_update is False
 
 
 def test_configure_interface_raises_when_interface_not_found() -> None:

@@ -7,7 +7,13 @@ from __future__ import annotations
 from typing import cast
 from unittest.mock import Mock
 
-from scc_firewall_manager_sdk import CdoTransaction, ConnectivityState, Device, FtdRegistrationInput
+from scc_firewall_manager_sdk import (
+    ApiException,
+    CdoTransaction,
+    ConnectivityState,
+    Device,
+    FtdRegistrationInput,
+)
 
 import cisco_sccfm_core.services.inventory.ftd_register_service as svc_module
 from cisco_sccfm_core.constants import ONBOARD_POLLING_INTERVAL_SEC
@@ -93,6 +99,72 @@ def test_register_ftd_raises_timeout_if_device_never_comes_online(
         assert False, "Expected TimeoutError was not raised"
     except TimeoutError as e:
         assert "device-2" in str(e)
+
+
+def test_register_ftd_raises_immediately_on_terminal_failure_state(
+    monkeypatch: object,
+) -> None:
+    service = FtdRegisterService.__new__(FtdRegisterService)
+    service.inventory_api = Mock()
+    service.transaction_service = Mock()
+
+    bad_cred_device = Device(
+        uid="device-3",
+        name="ftd-3",
+        deviceType="CDFMC_MANAGED_FTD",
+        connectivityState=ConnectivityState.BAD_CREDENTIALS,
+    )
+    service.inventory_api.finish_onboarding_ftd_device.return_value = CdoTransaction(
+        transactionUid="txn-4"
+    )
+    service.transaction_service.wait_for_transaction_to_finish.return_value = CdoTransaction(
+        transactionUid="txn-4",
+        cdoTransactionStatus="DONE",
+        entityUid="device-3",
+    )
+    service.inventory_api.get_device.return_value = bad_cred_device
+
+    monkeypatch.setattr(svc_module.time, "sleep", lambda _: None)
+
+    try:
+        service.register_ftd(ftd_uid="device-3")
+        assert False, "Expected RuntimeError was not raised"
+    except RuntimeError as e:
+        assert "BAD_CREDENTIALS" in str(e)
+    # Must not have kept polling after the terminal state was observed.
+    assert service.inventory_api.get_device.call_count == 1
+
+
+def test_register_ftd_tolerates_transient_api_exception(monkeypatch: object) -> None:
+    service = FtdRegisterService.__new__(FtdRegisterService)
+    service.inventory_api = Mock()
+    service.transaction_service = Mock()
+
+    online_device = Device(
+        uid="device-4",
+        name="ftd-4",
+        deviceType="CDFMC_MANAGED_FTD",
+        connectivityState=ConnectivityState.ONLINE,
+    )
+    service.inventory_api.finish_onboarding_ftd_device.return_value = CdoTransaction(
+        transactionUid="txn-5"
+    )
+    service.transaction_service.wait_for_transaction_to_finish.return_value = CdoTransaction(
+        transactionUid="txn-5",
+        cdoTransactionStatus="DONE",
+        entityUid="device-4",
+    )
+    service.inventory_api.get_device.side_effect = [
+        ApiException(status=503, body="transient"),
+        online_device,
+    ]
+
+    monkeypatch.setattr(svc_module.time, "sleep", lambda _: None)
+
+    result = service.register_ftd(ftd_uid="device-4")
+
+    assert result is online_device
+    assert service.inventory_api.get_device.call_count == 2
 
 
 def test_register_ftd_raises_on_failed_transaction() -> None:

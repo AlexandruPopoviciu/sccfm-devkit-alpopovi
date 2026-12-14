@@ -20,6 +20,7 @@ def _make_service() -> FtdSecurityZoneService:
 
 def _mock_response(service: FtdSecurityZoneService, data: object) -> None:
     response = MagicMock()
+    response.status = 200
     response.data = json.dumps(data).encode()
     service._api_client.param_serialize.return_value = (
         "GET",
@@ -66,21 +67,23 @@ def test_create_security_zone_returns_new_zone() -> None:
     assert result.interface_mode == "ROUTED"
 
 
-def test_get_or_create_returns_existing_without_creating() -> None:
-    service = _make_service()
-
-    responses = [
-        {"items": [{"id": "zone-1", "name": "inside-zone", "interfaceMode": "ROUTED"}]},
-    ]
+def _paged_response_side_effect(pages: list[object]) -> object:
     idx = 0
 
     def side_effect(*_args: object, **_kwargs: object) -> MagicMock:
         nonlocal idx
         response = MagicMock()
-        response.data = json.dumps(responses[idx]).encode()
+        response.status = 200
+        response.data = json.dumps(pages[idx]).encode()
         idx += 1
         return response
 
+    return side_effect
+
+
+def test_find_security_zone_by_name_returns_match_on_first_page() -> None:
+    service = _make_service()
+    page = {"items": [{"id": "zone-1", "name": "inside-zone", "interfaceMode": "ROUTED"}]}
     service._api_client.param_serialize.return_value = (
         "GET",
         "/path",
@@ -93,32 +96,25 @@ def test_get_or_create_returns_existing_without_creating() -> None:
         [],
         None,
     )
-    service._api_client.call_api.side_effect = side_effect
+    service._api_client.call_api.side_effect = _paged_response_side_effect([page])
 
-    result = service.get_or_create_security_zone(domain_uid="domain-uid", name="inside-zone")
+    result = service.find_security_zone_by_name("domain-uid", "inside-zone")
 
+    assert result is not None
     assert result.id == "zone-1"
     assert service._api_client.call_api.call_count == 1
 
 
-def test_get_or_create_creates_when_not_found() -> None:
+def test_find_security_zone_by_name_walks_every_page() -> None:
     service = _make_service()
-
-    responses = [
-        {"items": []},
-        {"id": "zone-new", "name": "new-zone", "interfaceMode": "ROUTED"},
-    ]
-    idx = 0
-
-    def side_effect(*_args: object, **_kwargs: object) -> MagicMock:
-        nonlocal idx
-        response = MagicMock()
-        response.data = json.dumps(responses[idx]).encode()
-        idx += 1
-        return response
-
+    full_page = {
+        "items": [
+            {"id": f"zone-{i}", "name": f"zone-{i}", "interfaceMode": "ROUTED"} for i in range(100)
+        ]
+    }
+    last_page = {"items": [{"id": "zone-last", "name": "target-zone", "interfaceMode": "ROUTED"}]}
     service._api_client.param_serialize.return_value = (
-        "POST",
+        "GET",
         "/path",
         {},
         {},
@@ -129,9 +125,19 @@ def test_get_or_create_creates_when_not_found() -> None:
         [],
         None,
     )
-    service._api_client.call_api.side_effect = side_effect
+    service._api_client.call_api.side_effect = _paged_response_side_effect([full_page, last_page])
 
-    result = service.get_or_create_security_zone(domain_uid="domain-uid", name="new-zone")
+    result = service.find_security_zone_by_name("domain-uid", "target-zone")
 
-    assert result.id == "zone-new"
+    assert result is not None
+    assert result.id == "zone-last"
     assert service._api_client.call_api.call_count == 2
+
+
+def test_find_security_zone_by_name_returns_none_when_not_found() -> None:
+    service = _make_service()
+    _mock_response(service, {"items": []})
+
+    result = service.find_security_zone_by_name("domain-uid", "missing-zone")
+
+    assert result is None

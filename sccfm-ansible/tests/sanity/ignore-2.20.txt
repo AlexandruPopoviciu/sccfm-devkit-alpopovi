@@ -8,9 +8,11 @@ plugins/modules/asa_ha_check.py validate-modules:missing-gplv3-license # Apache-
 plugins/modules/change_asa_boot_image.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/change_asa_local_password.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/clear_asa_shun.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
+plugins/modules/clone_cdfmc_access_policy.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/configure_ftd_interface.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/configure_manager.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/create_access_rule.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
+plugins/modules/create_cdfmc_access_policy.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/create_network_group.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/create_network_object.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/create_security_zone.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
