@@ -46,7 +46,7 @@ jobs:
           python -m pip install --upgrade pip "pipx==1.21.3"
           python -m pipx ensurepath
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          pipx install poetry
+          pipx install "poetry==2.5.3"
 
       - name: Install dependencies
         run: poetry install --no-interaction --with dev
