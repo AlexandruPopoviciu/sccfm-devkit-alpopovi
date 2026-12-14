@@ -4,27 +4,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from ansible.module_utils.basic import AnsibleModule
-
-from ..module_utils.dependencies import record_import_error
-
-try:
-    from scc_firewall_manager_sdk import ApiException
-
-    from cisco_sccfm_core.errors import SccApiError
-    from cisco_sccfm_core.services.inventory.ftd_security_zone_service import (
-        FtdSecurityZoneService,
-    )
-except ImportError as exc:
-    record_import_error(exc)
-    ApiException = RuntimeError
-    NotFoundError = LookupError
-    FtdConfigureManagerError = ValueError
-
-from ..module_utils.config import base_argument_spec, create_config
-
 DOCUMENTATION = r"""
 ---
 module: create_security_zone
@@ -114,6 +93,27 @@ changed:
   returned: always
   type: bool
 """
+
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+from ..module_utils.dependencies import record_import_error
+
+try:
+    from scc_firewall_manager_sdk import ApiException
+
+    from cisco_sccfm_core.errors import SccApiError
+    from cisco_sccfm_core.services.inventory.ftd_security_zone_service import (
+        FtdSecurityZoneService,
+    )
+except ImportError as exc:
+    record_import_error(exc)
+    ApiException = RuntimeError
+    NotFoundError = LookupError
+    FtdConfigureManagerError = ValueError
+
+from ..module_utils.config import base_argument_spec, create_config
 
 
 def build_argument_spec() -> dict[str, dict[str, Any]]:
