@@ -4,6 +4,15 @@ Cisco SCCFM Collection Release Notes
 
 .. contents:: Topics
 
+v0.45.1
+========
+
+Bugfixes
+--------
+
+- Fixed CI setup failing with pipx 1.20 and later by installing pipx into a private job
+  directory instead of the runner's shared pipx home.
+
 v0.45.0
 ========
 
