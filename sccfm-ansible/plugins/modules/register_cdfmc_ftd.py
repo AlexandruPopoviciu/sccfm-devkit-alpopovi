@@ -48,6 +48,10 @@ EXAMPLES = r"""
     - name: Complete the FTD registration
       cisco.sccfm.register_cdfmc_ftd:
         ftd_uid: "{{ ftd_onboard_result.device.uid }}"
+- name: Register vFTD with cdFMC
+  cisco.sccfm.register_cdfmc_ftd:
+    ftd_uid: "{{ ftd_onboard_result.device.uid }}"
+    profile: default
 """
 
 RETURN = r"""
