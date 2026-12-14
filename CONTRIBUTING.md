@@ -70,8 +70,8 @@ As we follow semantic versioning, we may reserve breaking changes until the next
 
 ### Pull Request Checks
 
-To protect the project's release credentials, workflows on pull requests from forks wait for a maintainer to approve
-them. Until then your pull request shows "Workflows awaiting approval". Once approved, CI runs:
+Workflows on pull requests from forks run only after a maintainer approves them. Until then your pull request shows
+"Workflows awaiting approval". Once approved, CI runs:
 
 - **lint-and-test**: workflow lint, dependency audit, license headers, `black`, `isort`, `mypy`, unit tests, Ansible
   sanity, and building the Python package and Ansible collection.
