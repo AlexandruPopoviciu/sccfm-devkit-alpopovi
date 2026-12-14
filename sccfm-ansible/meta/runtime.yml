@@ -17,6 +17,7 @@ action_groups:
     - create_cdfmc_access_policy
     - create_network_group
     - create_security_zone
+    - create_vti_interface
     - delete_access_rule
     - deploy_cdfmc_ftd
     - create_network_object
