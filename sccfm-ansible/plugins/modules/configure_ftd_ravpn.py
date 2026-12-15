@@ -7,7 +7,7 @@ from __future__ import annotations
 DOCUMENTATION = r"""
 ---
 module: configure_ftd_ravpn
-short_description: Configure a Remote Access VPN (RA VPN) policy and connection profile on a cdFMC-managed FTD
+short_description: Configure an RA VPN policy and connection profile on a cdFMC-managed FTD
 description:
   - Creates (idempotently) an RA VPN policy container and a connection
     profile on a cdFMC-managed FTD's FMC domain, via CDO's generic cdFMC
@@ -22,6 +22,12 @@ description:
     object, a new self-signed one is created automatically.
   - If C(group_policy_name) is omitted, FMC's built-in C(DfltGrpPolicy) is
     referenced - this module does not create custom group policies.
+  - Also enrolls C(cert_name)'s trustpoint on C(device_name) and assigns
+    the C(VPNOnly) Secure Client smart-license capability to it, both
+    idempotently - a real deploy failed with "Trustpoint not enrolled" and
+    "Device does not have Secure Client License" even though the policy
+    objects themselves were created successfully, since defining an object
+    in FMC is not the same as attaching it to a device.
   - Also assigns the RA VPN policy container to C(device_name) via FMC's
     generic policy-assignment contract, idempotently (safe to re-run; a
     device already assigned is left alone). Does NOT deploy the change -
@@ -30,15 +36,15 @@ description:
     device.
   - B(Provisional) - the exact request bodies for the write operations
     (creating the policy container, the connection profile, the
-    self-signed certificate, and the device assignment) were derived from
-    FMC's own REST API documentation/sibling-feature conventions. As of
-    2026-12-10, cert enrollment and policy-container creation are
-    CONFIRMED live end-to-end through this module (Jenkins build #55), and
-    the connection profile's local-auth body is confirmed via a manual API
-    call (see cisco_sccfm_core.services.inventory.ftd_ravpn_service
-    docstrings for the full history) - but the device-assignment call
-    added 2026-12-10 is NOT yet exercised against a live tenant. Expect to
-    need a follow-up fix there specifically.
+    self-signed certificate, the device assignment, the device
+    certificate-enrollment association, and the Secure Client license
+    capability) were derived from FMC's own REST API documentation,
+    sibling-feature conventions, and (for the connection profile's
+    authentication method and the two device-level prerequisites) a real
+    deploy-time error report - none of those three have been re-verified
+    against a live deploy yet. See
+    cisco_sccfm_core.services.inventory.ftd_ravpn_service docstrings for
+    the full confirmed/provisional history.
 options:
   name:
     description: Name of the RA VPN policy container.
@@ -85,9 +91,10 @@ options:
   authentication_method:
     description:
       - FMC C(authenticationMethod) value for the connection profile.
-      - See module notes - expressing C(LOCAL) authentication specifically
-        is not yet confirmed; this default has only been seen in FMC's
-        documentation examples, not exercised live.
+      - This module does not yet expose a way to reference an external
+        AAA server, so the connection profile is always created for
+        C(LOCAL) authentication regardless of this value - kept for
+        forward compatibility once an AAA-server option is added.
     required: false
     type: str
     default: AAA_ONLY
@@ -166,9 +173,18 @@ connection_profile:
   returned: success
   type: dict
 policy_assignment:
-  description: The PolicyAssignment object linking the RA VPN policy to device_name (created or pre-existing).
+  description: The PolicyAssignment object linking the RA VPN policy to device_name
+    (created or pre-existing).
   returned: success
   type: dict
+certificate_enrolled:
+  description: Whether cert_name's trustpoint was (already, or newly) enrolled on device_name.
+  returned: success
+  type: bool
+secure_client_license_assigned:
+  description: Whether device_name (already, or newly) has the Secure Client license capability.
+  returned: success
+  type: bool
 """
 
 
@@ -236,10 +252,32 @@ def run_module() -> None:
     try:
         service = FtdRaVpnService(config=config)
         domain_uid = service.get_cdfmc_domain_uid()
+        changed = False
+
+        stage = "resolving the target device id"
+        device_id = service.get_fmc_device_id(domain_uid, device_name)
+
+        stage = "checking the Secure Client license on the device"
+        device_record = service.get_device_record(domain_uid, device_id)
+        license_already_assigned = "VPNOnly" in (device_record.get("license_caps") or [])
+        if not license_already_assigned:
+            if module.check_mode:
+                module.exit_json(
+                    changed=True,
+                    msg=f"Would assign the Secure Client license to device '{device_name}'.",
+                    domain_uid=domain_uid,
+                    ra_vpn_policy={},
+                    connection_profile={},
+                    policy_assignment={},
+                    certificate_enrolled=False,
+                    secure_client_license_assigned=False,
+                )
+            stage = "assigning the Secure Client license to the device"
+            service.assign_secure_client_license(domain_uid, device_id)
+            changed = True
 
         stage = "looking up the RA VPN policy container"
         policy = service.find_ra_vpn_policy(domain_uid, policy_name)
-        changed = False
 
         if policy is None:
             stage = "resolving referenced FMC objects (group policy, security zone, certificate)"
@@ -263,6 +301,8 @@ def run_module() -> None:
                     ra_vpn_policy={},
                     connection_profile={},
                     policy_assignment={},
+                    certificate_enrolled=False,
+                    secure_client_license_assigned=True,
                 )
 
             if cert_ref is None:
@@ -283,11 +323,36 @@ def run_module() -> None:
         else:
             stage = "resolving the group policy reference"
             group_policy_ref = service.find_group_policy(domain_uid, group_policy_name)
+            stage = "resolving the certificate enrollment reference"
+            cert_ref = service.find_cert_enrollment(domain_uid, cert_name)
+            if cert_ref is None:
+                raise FtdRaVpnNotFoundError(
+                    f"Certificate enrollment '{cert_name}' referenced by existing RA VPN "
+                    f"policy '{policy_name}' no longer exists."
+                )
+
+        stage = "checking whether the trustpoint is enrolled on the device"
+        cert_already_enrolled = (
+            service.find_device_certificate(domain_uid, device_id, cert_ref["id"]) is not None
+        )
+        if not cert_already_enrolled:
+            if module.check_mode:
+                module.exit_json(
+                    changed=True,
+                    msg=f"Would enroll trustpoint '{cert_name}' on device '{device_name}'.",
+                    domain_uid=domain_uid,
+                    ra_vpn_policy=policy,
+                    connection_profile={},
+                    policy_assignment={},
+                    certificate_enrolled=False,
+                    secure_client_license_assigned=True,
+                )
+            stage = "enrolling the trustpoint certificate on the device"
+            service.enroll_certificate_on_device(domain_uid, device_id, cert_ref)
+            changed = True
 
         stage = "looking up the connection profile"
-        profile = service.find_connection_profile(
-            domain_uid, policy["id"], connection_profile_name
-        )
+        profile = service.find_connection_profile(domain_uid, policy["id"], connection_profile_name)
 
         if profile is None:
             if module.check_mode:
@@ -298,6 +363,8 @@ def run_module() -> None:
                     ra_vpn_policy=policy,
                     connection_profile={},
                     policy_assignment={},
+                    certificate_enrolled=True,
+                    secure_client_license_assigned=True,
                 )
             stage = "creating the connection profile"
             profile = service.create_connection_profile(
@@ -309,9 +376,6 @@ def run_module() -> None:
                 group_alias=group_alias,
             )
             changed = True
-
-        stage = "resolving the target device id"
-        device_id = service.get_fmc_device_id(domain_uid, device_name)
 
         stage = "checking the existing policy assignment"
         existing_assignment = service.find_policy_assignment(domain_uid, policy["id"])
@@ -327,10 +391,14 @@ def run_module() -> None:
                 ra_vpn_policy=policy,
                 connection_profile=profile,
                 policy_assignment={},
+                certificate_enrolled=True,
+                secure_client_license_assigned=True,
             )
 
         stage = "assigning the RA VPN policy to the device"
-        assignment = service.assign_ra_vpn_policy_to_device(domain_uid, policy, device_id, device_name)
+        assignment = service.assign_ra_vpn_policy_to_device(
+            domain_uid, policy, device_id, device_name
+        )
         if not already_assigned:
             changed = True
 
@@ -345,6 +413,8 @@ def run_module() -> None:
             ra_vpn_policy=policy,
             connection_profile=profile,
             policy_assignment=assignment,
+            certificate_enrolled=True,
+            secure_client_license_assigned=True,
         )
 
     except FtdRaVpnNotFoundError as e:

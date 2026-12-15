@@ -15,6 +15,7 @@ policies) have been confirmed live as of 2026-12-07.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -283,7 +284,9 @@ class TestCreateRaVpnPolicy:
     def test_builds_ssl_only_body(self, service: FtdRaVpnService) -> None:
         captured: dict[str, Any] = {}
 
-        def fake_http(self_inner: Any, *, url: str, method: str = "GET", data: Any = None) -> dict[str, Any]:
+        def fake_http(
+            self_inner: Any, *, url: str, method: str = "GET", data: Any = None
+        ) -> dict[str, Any]:
             if method == "POST":
                 import json
 
@@ -317,7 +320,9 @@ class TestCreateRaVpnPolicy:
     def test_includes_anyconnect_images_when_given(self, service: FtdRaVpnService) -> None:
         captured: dict[str, Any] = {}
 
-        def fake_http(self_inner: Any, *, url: str, method: str = "GET", data: Any = None) -> dict[str, Any]:
+        def fake_http(
+            self_inner: Any, *, url: str, method: str = "GET", data: Any = None
+        ) -> dict[str, Any]:
             if method == "POST":
                 import json
 
@@ -340,19 +345,27 @@ class TestCreateRaVpnPolicy:
         ]
 
 
+def _fake_http_capturing_post(captured: dict[str, Any], response: dict[str, Any]) -> Any:
+    def fake_http(
+        self_inner: Any, *, url: str, method: str = "GET", data: Any = None
+    ) -> dict[str, Any]:
+        if method == "POST":
+            captured["body"] = json.loads(data)
+            return response
+        return {"items": []}
+
+    return fake_http
+
+
 class TestCreateConnectionProfile:
-    def test_builds_body_with_group_policy(self, service: FtdRaVpnService) -> None:
+    def test_defaults_to_local_authentication(self, service: FtdRaVpnService) -> None:
         captured: dict[str, Any] = {}
 
-        def fake_http(self_inner: Any, *, url: str, method: str = "GET", data: Any = None) -> dict[str, Any]:
-            if method == "POST":
-                import json
-
-                captured["body"] = json.loads(data)
-                return SAMPLE_CONNECTION_PROFILE
-            return {"items": []}
-
-        with patch.object(FtdRaVpnService, "_http_request", fake_http):
+        with patch.object(
+            FtdRaVpnService,
+            "_http_request",
+            _fake_http_capturing_post(captured, SAMPLE_CONNECTION_PROFILE),
+        ):
             result = service.create_connection_profile(
                 DOMAIN_UID,
                 SAMPLE_RAVPN_POLICY["id"],
@@ -364,7 +377,129 @@ class TestCreateConnectionProfile:
         assert result == SAMPLE_CONNECTION_PROFILE
         body = captured["body"]
         assert body["type"] == "RaVpnConnectionProfile"
-        assert body["authenticationMethod"] == "AAA_ONLY"
+        assert body["authenticationMethod"] == "LOCAL"
         assert body["groupPolicy"] == _object_ref(SAMPLE_GROUP_POLICY)
         assert body["groupAlias"] == [{"aliasName": "Employee-Tunnel", "enabled": True}]
         assert "primaryAuthenticationServer" not in body
+        assert "useLocalAsPrimaryAuthServer" not in body
+
+    def test_uses_explicit_authentication_server_when_given(self, service: FtdRaVpnService) -> None:
+        captured: dict[str, Any] = {}
+        radius_server = {"id": "radius-1", "name": "Corp-RADIUS", "type": "IdentityRealm"}
+
+        with patch.object(
+            FtdRaVpnService,
+            "_http_request",
+            _fake_http_capturing_post(captured, SAMPLE_CONNECTION_PROFILE),
+        ):
+            service.create_connection_profile(
+                DOMAIN_UID,
+                SAMPLE_RAVPN_POLICY["id"],
+                name="RAVPN-ConnectionProfile",
+                group_policy=_object_ref(SAMPLE_GROUP_POLICY),
+                primary_authentication_server=radius_server,
+            )
+
+        body = captured["body"]
+        assert body["authenticationMethod"] == "AAA_ONLY"
+        assert body["primaryAuthenticationServer"] == radius_server
+        assert "useLocalAsPrimaryAuthServer" not in body
+
+
+# ------------------------------------------------------------------
+# Device-level prerequisites (trustpoint enrollment, Secure Client license)
+# ------------------------------------------------------------------
+
+DEVICE_ID = "00505681-B560-0ed3-0000-021474840000"
+
+SAMPLE_DEVICE_CERTIFICATE = {
+    "id": "00505681-B560-0ed3-0000-021474841111",
+    "type": "Certificate",
+    "certEnrollment": _object_ref(SAMPLE_CERT_ENROLLMENT),
+}
+
+
+class TestFindDeviceCertificate:
+    def test_finds_existing_by_cert_enrollment_id(self, service: FtdRaVpnService) -> None:
+        with patch.object(
+            FtdRaVpnService,
+            "_http_request",
+            _stub_http([{"items": [SAMPLE_DEVICE_CERTIFICATE]}]),
+        ):
+            result = service.find_device_certificate(
+                DOMAIN_UID, DEVICE_ID, SAMPLE_CERT_ENROLLMENT["id"]
+            )
+        assert result == SAMPLE_DEVICE_CERTIFICATE
+
+    def test_returns_none_when_not_enrolled(self, service: FtdRaVpnService) -> None:
+        with patch.object(FtdRaVpnService, "_http_request", _stub_http([{"items": []}])):
+            result = service.find_device_certificate(
+                DOMAIN_UID, DEVICE_ID, SAMPLE_CERT_ENROLLMENT["id"]
+            )
+        assert result is None
+
+
+class TestEnrollCertificateOnDevice:
+    def test_noops_when_already_enrolled(self, service: FtdRaVpnService) -> None:
+        with patch.object(
+            FtdRaVpnService,
+            "_http_request",
+            _stub_http([{"items": [SAMPLE_DEVICE_CERTIFICATE]}]),
+        ):
+            result = service.enroll_certificate_on_device(
+                DOMAIN_UID, DEVICE_ID, _object_ref(SAMPLE_CERT_ENROLLMENT)
+            )
+        assert result == SAMPLE_DEVICE_CERTIFICATE
+
+    def test_posts_enrollment_when_missing(self, service: FtdRaVpnService) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_http(
+            self_inner: Any, *, url: str, method: str = "GET", data: Any = None
+        ) -> dict[str, Any]:
+            if method == "POST":
+                captured["body"] = json.loads(data)
+                return SAMPLE_DEVICE_CERTIFICATE
+            return {"items": []}
+
+        with patch.object(FtdRaVpnService, "_http_request", fake_http):
+            result = service.enroll_certificate_on_device(
+                DOMAIN_UID, DEVICE_ID, _object_ref(SAMPLE_CERT_ENROLLMENT)
+            )
+
+        assert result == SAMPLE_DEVICE_CERTIFICATE
+        assert captured["body"]["certEnrollment"] == _object_ref(SAMPLE_CERT_ENROLLMENT)
+
+
+class TestAssignSecureClientLicense:
+    def test_noops_when_cap_already_present(self, service: FtdRaVpnService) -> None:
+        device_record = {"id": DEVICE_ID, "name": "ftd-ravpn", "license_caps": ["BASE", "VPNOnly"]}
+        with patch.object(FtdRaVpnService, "_http_request", _stub_http([device_record])):
+            result = service.assign_secure_client_license(DOMAIN_UID, DEVICE_ID)
+        assert result == device_record
+
+    def test_adds_cap_when_missing(self, service: FtdRaVpnService) -> None:
+        device_record = {
+            "id": DEVICE_ID,
+            "name": "ftd-ravpn",
+            "license_caps": ["BASE"],
+            "metadata": {"timestamp": 123},
+            "links": {"self": "https://example"},
+        }
+        captured: dict[str, Any] = {}
+
+        def fake_http(
+            self_inner: Any, *, url: str, method: str = "GET", data: Any = None
+        ) -> dict[str, Any]:
+            if method == "PUT":
+                captured["body"] = json.loads(data)
+                return {**device_record, "license_caps": ["BASE", "VPNOnly"]}
+            return device_record
+
+        with patch.object(FtdRaVpnService, "_http_request", fake_http):
+            result = service.assign_secure_client_license(DOMAIN_UID, DEVICE_ID)
+
+        assert result["license_caps"] == ["BASE", "VPNOnly"]
+        assert captured["body"]["license_caps"] == ["BASE", "VPNOnly"]
+        assert "metadata" not in captured["body"]
+        assert "links" not in captured["body"]

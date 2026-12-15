@@ -91,6 +91,28 @@ _POLICY_ASSIGNMENTS_PATH = "assignment/policyassignments"
 #: policy details on a basic RAVPN setup.
 DEFAULT_GROUP_POLICY_NAME = "DfltGrpPolicy"
 
+#: PROVISIONAL (2026-12-15) - guessed from FMC's own "Devices -> Certificates"
+#: UI label (that exact wording is what the deploy-time "Trustpoint not
+#: enrolled" error's Action text points admins at), not yet confirmed
+#: against a live tenant. Creating an object/certenrollments object only
+#: defines the enrollment config; it still needs to be attached to a
+#: specific device before FMC will actually generate/install the trustpoint
+#: there, which is what this collection path is for.
+_DEVICE_CERTIFICATES_PATH = "devices/devicerecords/{device_id}/certificates"
+
+#: PROVISIONAL (2026-12-15) - guessed resource type for a device<->cert-
+#: enrollment association, not yet confirmed against a live tenant.
+_DEVICE_CERTIFICATE_TYPE = "Certificate"
+
+#: PROVISIONAL (2026-12-15) - guessed value for FMC devicerecord.license_caps
+#: that maps to the "Secure Client" smart-license entitlement referenced by
+#: the deploy-time "Device does not have Secure Client License" error
+#: (System -> Licenses -> Smart Licenses in the FMC UI). Not yet confirmed
+#: against a live tenant - if deploy still complains after this is applied,
+#: GET a real devicerecord that already has Secure Client licensed through
+#: the UI and compare its license_caps value against this guess.
+_SECURE_CLIENT_LICENSE_CAP = "VPNOnly"
+
 
 class FtdRaVpnNotFoundError(LookupError):
     """Raised when a referenced FMC object (group policy, security zone,
@@ -405,48 +427,129 @@ class FtdRaVpnService:
         AAA_ONLY always requires SOME authentication source to be
         specified, there is no way to just omit it.
 
-        How to express "LOCAL" authentication (the manual RAVPN runbook's
-        instruction for FTD, same open question flagged in the module
-        docstring) is now RESOLVED: it is NOT a primaryAuthenticationServer
-        object reference at all (an object/realms GET on this tenant found
-        no LOCAL-type realm - only the built-in "Discovered Identities"/
-        "Special Identities" system realms, which are for passive identity,
-        not VPN auth). The real answer was found by inspecting
-        "DefaultWEBVPNGroup" - the connection profile FMC auto-creates on
-        every new RA VPN policy container - via a live GET: it has
-        authenticationMethod="AAA_ONLY", useLocalAsPrimaryAuthServer=false,
-        and NO primaryAuthenticationServer field at all. Local auth is a
-        boolean FLAG (useLocalAsPrimaryAuthServer), not an object
-        reference - confirmed by a manual POST through the CDO API
-        Explorer with useLocalAsPrimaryAuthServer=true and no
-        primaryAuthenticationServer, which succeeded ("it works").
+        RETRACTED 2026-12-15: the fix that followed from here (sending
+        authenticationMethod="AAA_ONLY" plus useLocalAsPrimaryAuthServer=
+        true, with no primaryAuthenticationServer) was marked RESOLVED
+        based on a manual POST through the CDO API Explorer returning a
+        clean 2xx. That was the wrong signal - a successful *write* isn't
+        the same as a valid *deploy* config. Deploying RAVPN-ConnectionProfile
+        built this way (via deploy_cdfmc_ftd) failed FMC's deploy-time
+        validation with: "Authentication Server is not configured under
+        Authentication in Connection Profile (RAVPN-ConnectionProfile) ...
+        RA VPN is configured without Authentication Server." FMC's deploy
+        compiler does not treat the useLocalAsPrimaryAuthServer flag alone
+        as a configured authentication source for authenticationMethod=
+        AAA_ONLY - the reference point used to "confirm" the flag
+        (DefaultWEBVPNGroup, FMC's auto-created placeholder connection
+        profile) was misleading: that profile is never itself deployed, so
+        it was never run through this same validation.
 
-        So: when primary_authentication_server is omitted (the common case
-        for this lab, matching the runbook's "LOCAL" instruction),
-        useLocalAsPrimaryAuthServer=true is sent instead - no server object
-        needed. When a caller DOES pass primary_authentication_server (e.g.
-        an external RADIUS/LDAP IdentityRealm reference - confirmed as a
+        New approach, grounded in the FTD/ASA CLI directly rather than a
+        guessed object reference: the manual RAVPN runbook's "LOCAL"
+        instruction corresponds to the CLI's reserved
+        C(authentication-server-group LOCAL) keyword, which is a distinct
+        authentication method, not AAA_ONLY with a local fallback. So when
+        primary_authentication_server is omitted, authenticationMethod is
+        now forced to "LOCAL" (regardless of what the caller passed) and
+        no useLocalAsPrimaryAuthServer/primaryAuthenticationServer fields
+        are sent at all. NOT YET verified live against a real deploy -
+        next Jenkins run against ftd-ravpn-basic.json should confirm or
+        rule this out the same way the previous theory was ruled out.
+
+        When a caller DOES pass primary_authentication_server (e.g. an
+        external RADIUS/LDAP IdentityRealm reference - confirmed as a
         valid field shape via FMC's own documented example, type
         "IdentityRealm" - note that same doc example's "groupPolicy.type"
         was "ASA_Group_Policy", which does NOT match the live FTD-side
         "GroupPolicy" type seen on this tenant's real objects, so that doc
         example is likely a stale/generic/cross-platform snapshot - trust
-        live tenant data over it wherever they disagree), the flag is set
-        to false and the explicit reference is sent instead.
+        live tenant data over it wherever they disagree), *authentication_method*
+        is sent as given (default "AAA_ONLY") together with the explicit
+        reference - this path is unaffected by the RETRACTED note above,
+        since it was never the one that failed deploy.
         """
         path = f"{_RAVPN_POLICIES_PATH}/{container_id}/connectionprofiles"
-        body: dict[str, Any] = {
-            "name": name,
-            "type": "RaVpnConnectionProfile",
-            "authenticationMethod": authentication_method,
-            "groupPolicy": group_policy,
-            "useLocalAsPrimaryAuthServer": primary_authentication_server is None,
-        }
-        if primary_authentication_server:
-            body["primaryAuthenticationServer"] = primary_authentication_server
+        if primary_authentication_server is None:
+            body: dict[str, Any] = {
+                "name": name,
+                "type": "RaVpnConnectionProfile",
+                "authenticationMethod": "LOCAL",
+                "groupPolicy": group_policy,
+            }
+        else:
+            body = {
+                "name": name,
+                "type": "RaVpnConnectionProfile",
+                "authenticationMethod": authentication_method,
+                "groupPolicy": group_policy,
+                "primaryAuthenticationServer": primary_authentication_server,
+            }
         if group_alias:
             body["groupAlias"] = [{"aliasName": group_alias, "enabled": True}]
         return self._post(domain_uid, path, body)
+
+    # ------------------------------------------------------------------
+    # Device-level prerequisites, both PROVISIONAL (2026-12-15) - added in
+    # response to deploy-time validation errors seen on a real Jenkins
+    # deploy run, not yet re-verified against a live deploy themselves:
+    #   - "Trustpoint not enrolled": object/certenrollments only defines the
+    #     enrollment config, it does not attach it to a device.
+    #   - "Device does not have Secure Client License": unrelated to the RA
+    #     VPN policy objects entirely, a device-level smart-license
+    #     entitlement that has to be present before RAVPN can deploy.
+    # ------------------------------------------------------------------
+
+    def get_device_record(self, domain_uid: str, device_id: str) -> dict[str, Any]:
+        """Return the full devicerecord body for *device_id*."""
+        return self._get(domain_uid, f"{_DEVICE_RECORDS_PATH}/{device_id}")
+
+    def find_device_certificate(
+        self, domain_uid: str, device_id: str, cert_enrollment_id: str
+    ) -> dict[str, Any] | None:
+        """Return the existing device<->cert-enrollment association for
+        *cert_enrollment_id* on *device_id*, or None if that trustpoint
+        hasn't been enrolled on this device yet."""
+        path = _DEVICE_CERTIFICATES_PATH.format(device_id=device_id)
+        for item in self._list(domain_uid, path):
+            if item.get("certEnrollment", {}).get("id") == cert_enrollment_id:
+                return item
+        return None
+
+    def enroll_certificate_on_device(
+        self, domain_uid: str, device_id: str, cert_ref: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Enroll *cert_ref* (an existing CertEnrollment object reference)
+        on *device_id* - idempotent: returns the existing association
+        unchanged if this trustpoint is already enrolled there.
+
+        This is the step that was missing entirely before: creating the
+        CertEnrollment object (create_self_signed_cert_enrollment) only
+        defines the enrollment's configuration, it does not, by itself,
+        generate/install an actual trustpoint on any device.
+        """
+        existing = self.find_device_certificate(domain_uid, device_id, cert_ref["id"])
+        if existing is not None:
+            return existing
+        path = _DEVICE_CERTIFICATES_PATH.format(device_id=device_id)
+        body = {"type": _DEVICE_CERTIFICATE_TYPE, "certEnrollment": cert_ref}
+        return self._post(domain_uid, path, body)
+
+    def assign_secure_client_license(self, domain_uid: str, device_id: str) -> dict[str, Any]:
+        """Add the Secure Client smart-license entitlement to *device_id*'s
+        devicerecord - idempotent: no-ops (returns the devicerecord
+        unchanged) if the cap is already present.
+
+        RA VPN deploy requires this cap regardless of how the RA VPN
+        policy/connection-profile objects themselves are configured - it's
+        a device-level license assignment, not an RA VPN policy setting.
+        """
+        device = self.get_device_record(domain_uid, device_id)
+        caps = list(device.get("license_caps") or [])
+        if _SECURE_CLIENT_LICENSE_CAP in caps:
+            return device
+        writable = {k: v for k, v in device.items() if k not in ("metadata", "links")}
+        writable["license_caps"] = caps + [_SECURE_CLIENT_LICENSE_CAP]
+        return self._put(domain_uid, f"{_DEVICE_RECORDS_PATH}/{device_id}", writable)
 
     # ------------------------------------------------------------------
     # Device assignment - PROVISIONAL for RA VPN (see _POLICY_ASSIGNMENTS_PATH
