@@ -64,10 +64,11 @@ def test_register_ftd_waits_for_transaction_and_polls_until_online(monkeypatch: 
     )
     # Called twice (pending, then online) - assert_called_once_with would
     # contradict the call_count==2 assertion above, so check the args of
-    # every call instead.
-    service.inventory_api.get_device.assert_called_with(device_uid="device-1")
+    # every call instead. _request_timeout varies run to run (it's the
+    # remaining time until the deadline), so only its presence is checked.
     for call in service.inventory_api.get_device.call_args_list:
-        assert call.kwargs == {"device_uid": "device-1"}
+        assert call.kwargs["device_uid"] == "device-1"
+        assert call.kwargs["_request_timeout"] > 0
 
 
 def test_register_ftd_raises_timeout_if_device_never_comes_online(
@@ -162,6 +163,69 @@ def test_register_ftd_tolerates_transient_api_exception(monkeypatch: object) -> 
     monkeypatch.setattr(svc_module.time, "sleep", lambda _: None)
 
     result = service.register_ftd(ftd_uid="device-4")
+
+    assert result is online_device
+    assert service.inventory_api.get_device.call_count == 2
+
+
+def test_register_ftd_reraises_immediately_on_permanent_api_exception(
+    monkeypatch: object,
+) -> None:
+    service = FtdRegisterService.__new__(FtdRegisterService)
+    service.inventory_api = Mock()
+    service.transaction_service = Mock()
+
+    service.inventory_api.finish_onboarding_ftd_device.return_value = CdoTransaction(
+        transactionUid="txn-6"
+    )
+    service.transaction_service.wait_for_transaction_to_finish.return_value = CdoTransaction(
+        transactionUid="txn-6",
+        cdoTransactionStatus="DONE",
+        entityUid="device-5",
+    )
+    service.inventory_api.get_device.side_effect = ApiException(status=404, body="not found")
+
+    monkeypatch.setattr(svc_module.time, "sleep", lambda _: None)
+
+    try:
+        service.register_ftd(ftd_uid="device-5")
+        assert False, "Expected ApiException was not raised"
+    except ApiException as e:
+        assert e.status == 404
+    # A permanent client error must not be retried.
+    assert service.inventory_api.get_device.call_count == 1
+
+
+def test_register_ftd_tolerates_transient_unreachable_state(monkeypatch: object) -> None:
+    service = FtdRegisterService.__new__(FtdRegisterService)
+    service.inventory_api = Mock()
+    service.transaction_service = Mock()
+
+    unreachable_device = Device(
+        uid="device-6",
+        name="ftd-6",
+        deviceType="CDFMC_MANAGED_FTD",
+        connectivityState=ConnectivityState.UNREACHABLE,
+    )
+    online_device = Device(
+        uid="device-6",
+        name="ftd-6",
+        deviceType="CDFMC_MANAGED_FTD",
+        connectivityState=ConnectivityState.ONLINE,
+    )
+    service.inventory_api.finish_onboarding_ftd_device.return_value = CdoTransaction(
+        transactionUid="txn-7"
+    )
+    service.transaction_service.wait_for_transaction_to_finish.return_value = CdoTransaction(
+        transactionUid="txn-7",
+        cdoTransactionStatus="DONE",
+        entityUid="device-6",
+    )
+    service.inventory_api.get_device.side_effect = [unreachable_device, online_device]
+
+    monkeypatch.setattr(svc_module.time, "sleep", lambda _: None)
+
+    result = service.register_ftd(ftd_uid="device-6")
 
     assert result is online_device
     assert service.inventory_api.get_device.call_count == 2

@@ -23,10 +23,13 @@ from cisco_sccfm_core.types import ConfigLike
 
 _ONLINE_POLL_INTERVAL_SEC = 30
 _ONLINE_TIMEOUT_SEC = 1800
+# UNREACHABLE is deliberately not treated as terminal: a freshly-registered
+# FTD can transiently report UNREACHABLE before its first successful
+# check-in, so it is retried like any other non-ONLINE state instead of
+# failing the wait outright.
 _TERMINAL_FAILURE_STATES = frozenset(
     {
         ConnectivityState.BAD_CREDENTIALS,
-        ConnectivityState.UNREACHABLE,
         ConnectivityState.NEW_CERT_DETECTED,
     }
 )
@@ -75,10 +78,17 @@ class FtdRegisterService:
             if remaining <= 0:
                 break
             try:
-                device = self.inventory_api.get_device(device_uid=device_uid)
-            except ApiException:
-                # A single poll failing transiently should not abort the
-                # whole wait - keep retrying until the deadline.
+                device = self.inventory_api.get_device(
+                    device_uid=device_uid, _request_timeout=remaining
+                )
+            except ApiException as exc:
+                if exc.status is not None and exc.status < 500 and exc.status != 429:
+                    # A permanent client error (401/403/404/...) will not
+                    # resolve itself by retrying for 30 minutes - surface it
+                    # immediately instead of masking it as a timeout.
+                    raise
+                # A transient failure (5xx, 429, or an unknown status) should
+                # not abort the whole wait - keep retrying until the deadline.
                 time.sleep(min(_ONLINE_POLL_INTERVAL_SEC, remaining))
                 continue
             if device.connectivity_state == ConnectivityState.ONLINE:

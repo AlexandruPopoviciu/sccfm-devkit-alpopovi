@@ -4,9 +4,7 @@
 
 from __future__ import annotations
 
-import json
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +15,7 @@ from cisco_sccfm_core.constants import (
     DEFAULT_TRANSACTION_TIMEOUT_SEC,
 )
 from cisco_sccfm_core.factories import ApiClientFactory
+from cisco_sccfm_core.services.inventory.cdfmc_raw_request import cdfmc_raw_request
 from cisco_sccfm_core.types import ConfigLike
 
 # cdFMC's own async job system (NOT the CDO-level TransactionService/CdoTransaction -
@@ -24,6 +23,7 @@ from cisco_sccfm_core.types import ConfigLike
 # FtdCommandLineService's job/taskstatuses polling). Clonepolicies uses this family too.
 _CLONE_TERMINAL_STATUSES = frozenset({"SUCCESS", "FAILED", "COMPLETED"})
 _CLONE_FAILURE_STATUSES = frozenset({"FAILED"})
+_POLICY_PAGE_SIZE = 200
 
 
 @dataclass
@@ -52,22 +52,12 @@ class CdfmcAccessPolicyService:
         offset: int = 0,
     ) -> FmcAccessPolicyPage:
         resource_path = f"/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}/policy/accesspolicies"
-        params = self._api_client.param_serialize(
+        data = cdfmc_raw_request(
+            self._api_client,
             method="GET",
             resource_path=resource_path,
-            path_params=None,
             query_params={"limit": limit, "offset": offset},
-            header_params={"Accept": "application/json"},
-            body=None,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
         )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        data = json.loads(response.data)
         items = [
             FmcAccessPolicy(uid=item["id"], name=item["name"]) for item in data.get("items", [])
         ]
@@ -98,26 +88,31 @@ class CdfmcAccessPolicyService:
         """
         resource_path = f"/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}/policy/accesspolicies"
         body = {**(payload or {}), "name": name, "type": "AccessPolicy"}
-        params = self._api_client.param_serialize(
+        created = cdfmc_raw_request(
+            self._api_client,
             method="POST",
             resource_path=resource_path,
-            path_params=None,
-            query_params=None,
-            header_params={
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
             body=body,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
         )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        created = json.loads(response.data)
         return FmcAccessPolicy(uid=created["id"], name=created["name"])
+
+    def find_access_policy_by_name(self, domain_uid: str, name: str) -> FmcAccessPolicy | None:
+        """Read-only lookup of an existing access policy by exact name, or None.
+
+        Shared by the create/clone Ansible modules so neither reimplements
+        this lookup inline. There is no server-side exact-name filter for
+        this endpoint, so every page of policies in the domain is walked
+        until a match is found or the pages run out.
+        """
+        offset = 0
+        while True:
+            page = self.get_access_policies(domain_uid, limit=_POLICY_PAGE_SIZE, offset=offset)
+            match = next((p for p in page.items if p.name == name), None)
+            if match is not None:
+                return match
+            if len(page.items) < _POLICY_PAGE_SIZE:
+                return None
+            offset += _POLICY_PAGE_SIZE
 
     def get_or_create_access_policy(
         self,
@@ -133,8 +128,7 @@ class CdfmcAccessPolicyService:
         sent - the existing policy is returned as-is), True when this call
         just created it.
         """
-        existing_page = self.get_access_policies(domain_uid, limit=200)
-        existing = next((p for p in existing_page.items if p.name == name), None)
+        existing = self.find_access_policy_by_name(domain_uid, name)
         if existing is not None:
             return existing, False
         return self.create_access_policy(domain_uid, name, payload), True
@@ -189,25 +183,12 @@ class CdfmcAccessPolicyService:
         body = {
             "policies": [{"id": source_policy_id, "type": "AccessPolicy", "cloneName": clone_name}]
         }
-        params = self._api_client.param_serialize(
+        data = cdfmc_raw_request(
+            self._api_client,
             method="POST",
             resource_path=resource_path,
-            path_params=None,
-            query_params=None,
-            header_params={
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
             body=body,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
         )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        data = json.loads(response.data)
         policies = data.get("policies") or []
         if not policies:
             raise ValueError(f"clonepolicies response had no 'policies' entry: {data}")
@@ -227,24 +208,21 @@ class CdfmcAccessPolicyService:
         resource_path = (
             f"/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}/job/taskstatuses/{task_id}"
         )
-        params = self._api_client.param_serialize(
-            method="GET",
-            resource_path=resource_path,
-            path_params=None,
-            query_params=None,
-            header_params={"Accept": "application/json"},
-            body=None,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
-        )
-        start = time.time()
+        deadline = time.monotonic() + timeout_sec
+        status = ""
         while True:
-            response = self._api_client.call_api(*params)
-            read_response: Callable[[], object] = response.read
-            read_response()
-            body: dict[str, Any] = json.loads(response.data)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"cdFMC clonepolicies task '{task_id}' did not complete within "
+                    f"{timeout_sec}s (last status: '{status}')"
+                )
+            body: dict[str, Any] = cdfmc_raw_request(
+                self._api_client,
+                method="GET",
+                resource_path=resource_path,
+                request_timeout_sec=remaining,
+            )
             status = body.get("status", "")
             if status in _CLONE_TERMINAL_STATUSES:
                 if status in _CLONE_FAILURE_STATUSES:
@@ -253,17 +231,16 @@ class CdfmcAccessPolicyService:
                         f"'{status}': {body.get('message', body)}"
                     )
                 return body
-            elapsed = time.time() - start
-            if elapsed >= timeout_sec:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise TimeoutError(
                     f"cdFMC clonepolicies task '{task_id}' did not complete within "
                     f"{timeout_sec}s (last status: '{status}')"
                 )
-            time.sleep(polling_interval_sec)
+            time.sleep(min(polling_interval_sec, remaining))
 
     def _find_access_policy_by_name(self, domain_uid: str, name: str) -> FmcAccessPolicy:
-        page = self.get_access_policies(domain_uid, limit=200)
-        match = next((p for p in page.items if p.name == name), None)
+        match = self.find_access_policy_by_name(domain_uid, name)
         if match is None:
             raise ValueError(
                 f"clonepolicies task completed but no access policy named '{name}' "
