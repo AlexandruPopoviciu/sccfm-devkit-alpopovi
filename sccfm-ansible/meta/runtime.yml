@@ -16,6 +16,8 @@ action_groups:
     - create_access_rule
     - create_cdfmc_access_policy
     - create_network_group
+    - create_s2s_vpn_endpoint
+    - create_s2s_vpn_tunnel
     - create_security_zone
     - create_vti_interface
     - delete_access_rule

@@ -16,6 +16,8 @@ plugins/modules/create_access_rule.py validate-modules:missing-gplv3-license # A
 plugins/modules/create_cdfmc_access_policy.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/create_network_group.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/create_network_object.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
+plugins/modules/create_s2s_vpn_endpoint.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
+plugins/modules/create_s2s_vpn_tunnel.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/create_security_zone.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/create_vti_interface.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
 plugins/modules/delete_access_rule.py validate-modules:missing-gplv3-license # Apache-2.0; legal review is tracked separately
