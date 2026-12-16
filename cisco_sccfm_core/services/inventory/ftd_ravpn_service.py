@@ -133,6 +133,27 @@ _SECURE_CLIENT_LICENSE_CAP = "VPNOnly"
 _PKCS12_CONTENT_FIELD = "pkcs12Content"
 _PKCS12_PASSPHRASE_FIELD = "pkcs12Passphrase"
 
+#: CONFIRMED to exist (2026-12-16, reported directly, not derived from a UI
+#: label) - a real FMC resource for triggering certificate operations on a
+#: device, distinct from the two guessed-and-wrong paths tried before it:
+#: devices/devicerecords/{id}/certificates (never existed) and
+#: devices/devicerecords/{id}/certenrollments (certenrollments only exists
+#: under object/, confirmed by a live GET showing CertEnrollment objects
+#: carry no device-association field at all). This is a top-level
+#: "operational action" resource under devices/, not a per-device nested
+#: collection - same category FMC uses for things like triggering
+#: device-level upgrades, rather than a CRUD sub-resource.
+#: PROVISIONAL again for everything past the path itself: the request body
+#: shape (how the target device and the CertEnrollment are referenced,
+#: whether there's an explicit action/type discriminator) and the response
+#: shape (synchronous result vs. an async CdoTransaction/task like deploy)
+#: are both guesses below, modeled on this file's own confirmed-live
+#: "attach an object to a device" shape (assign_ra_vpn_policy_to_device's
+#: targets: [{id, name, type: "Device"}]). CONFIRM both via a manual POST
+#: through the cdFMC API Explorer before trusting this against a live
+#: deploy.
+_MANAGE_CERTIFICATES_PATH = "devices/operational/managecertificates"
+
 
 class FtdRaVpnNotFoundError(LookupError):
     """Raised when a referenced FMC object (group policy, security zone,
@@ -605,33 +626,59 @@ class FtdRaVpnService:
         return self._post(domain_uid, path, body)
 
     # ------------------------------------------------------------------
-    # Device-level prerequisite, PROVISIONAL (2026-12-15) - added in
-    # response to a deploy-time validation error seen on a real Jenkins
-    # deploy run, not yet re-verified against a live deploy itself:
+    # Device-level prerequisites, PROVISIONAL (2026-12-15/16) - added in
+    # response to deploy-time validation errors seen on a real Jenkins
+    # deploy run, not yet re-verified against a live deploy themselves:
+    #   - "Trustpoint not enrolled": creating the CertEnrollment object
+    #     (object/certenrollments) and referencing it on the RA VPN policy
+    #     (accessInterfaceSettings.sslIdCertificate) does not, by itself,
+    #     generate/install an actual trustpoint on any device - that needs
+    #     its own explicit action, see enroll_certificate_on_device.
     #   - "Device does not have Secure Client License": unrelated to the RA
     #     VPN policy objects entirely, a device-level smart-license
     #     entitlement that has to be present before RAVPN can deploy.
     #
-    # There is deliberately no separate "enroll the trustpoint on the
-    # device" call here. An earlier attempt POSTed to a guessed
-    # devices/devicerecords/{id}/certenrollments collection to do that -
-    # CONFIRMED WRONG live (2026-12-16): certenrollments only exists under
-    # object/, there is no per-device nested collection by that name, and
-    # a GET against a real tenant's object/certenrollments shows the
-    # CertEnrollment object itself carries no device-association field at
-    # all (just certificateParameters/revocation/key/enrollmentType - see
-    # create_self_signed_cert_enrollment). The trustpoint instead gets
-    # attached at the POLICY level: create_ra_vpn_policy already sets
-    # accessInterfaceSettings.sslIdCertificate to the CertEnrollment
-    # reference, and FMC is expected to generate the device's actual
-    # trustpoint itself when that policy is assigned and deployed to the
-    # device - not yet re-confirmed live that this is sufficient on its
-    # own without any extra API call.
+    # The endpoint for the first one went through two wrong guesses before
+    # landing here: devices/devicerecords/{id}/certificates (never
+    # existed) and devices/devicerecords/{id}/certenrollments
+    # (certenrollments only exists under object/ - confirmed by a live GET
+    # showing CertEnrollment objects carry no device-association field at
+    # all). devices/operational/managecertificates is the real resource.
     # ------------------------------------------------------------------
 
     def get_device_record(self, domain_uid: str, device_id: str) -> dict[str, Any]:
         """Return the full devicerecord body for *device_id*."""
         return self._get(domain_uid, f"{_DEVICE_RECORDS_PATH}/{device_id}")
+
+    def enroll_certificate_on_device(
+        self, domain_uid: str, device_id: str, device_name: str, cert_ref: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Enroll *cert_ref* (an existing CertEnrollment object reference)
+        on *device_id*, via the devices/operational/managecertificates
+        action resource.
+
+        PROVISIONAL (2026-12-16) - the path itself is confirmed real, but
+        this request body is a guess, modeled on this file's own
+        confirmed-live "attach an object to a device" shape
+        (assign_ra_vpn_policy_to_device's targets: [{id, name, type:
+        "Device"}]). Whether the response is synchronous or an async
+        CdoTransaction/task (like deploy_cdfmc_ftd) is also unconfirmed -
+        this assumes synchronous for now. CONFIRM both via a manual POST
+        through the cdFMC API Explorer before trusting this against a
+        live deploy.
+
+        Not idempotent against repeat calls - there is no known GET for
+        this resource to check existing enrollment state first (unlike
+        every other find_*/create_* pair in this service), so callers
+        should only invoke this once per device/cert pair (e.g. only when
+        first creating the RA VPN policy, not on every module run).
+        """
+        body = {
+            "type": "CertEnrollmentRequest",
+            "targets": [{"id": device_id, "name": device_name, "type": "Device"}],
+            "certEnrollment": cert_ref,
+        }
+        return self._post(domain_uid, _MANAGE_CERTIFICATES_PATH, body)
 
     def assign_secure_client_license(self, domain_uid: str, device_id: str) -> dict[str, Any]:
         """Add the Secure Client smart-license entitlement to *device_id*'s

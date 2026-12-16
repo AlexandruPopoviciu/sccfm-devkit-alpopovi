@@ -26,15 +26,14 @@ description:
     self-signed enrollment type.
   - If C(group_policy_name) is omitted, FMC's built-in C(DfltGrpPolicy) is
     referenced - this module does not create custom group policies.
-  - Also assigns the C(VPNOnly) Secure Client smart-license capability to
-    C(device_name), idempotently - a real deploy failed with "Device does
+  - Also enrolls C(cert_name)'s trustpoint on C(device_name) (only when
+    this module creates a brand-new RA VPN policy, not on later re-runs -
+    there is no known way to check existing enrollment state first) and
+    assigns the C(VPNOnly) Secure Client smart-license capability to it -
+    a real deploy failed with "Trustpoint not enrolled" and "Device does
     not have Secure Client License" even though the policy objects
     themselves were created successfully, since defining an object in FMC
-    is not the same as attaching it to a device. C(cert_name)'s trustpoint
-    does not need a separate per-device enrollment call - it is referenced
-    directly on the RA VPN policy itself (as its SSL identity
-    certificate), and FMC is expected to generate the device's actual
-    trustpoint when that policy is assigned and deployed.
+    is not the same as attaching it to a device.
   - Also assigns the RA VPN policy container to C(device_name) via FMC's
     generic policy-assignment contract, idempotently (safe to re-run; a
     device already assigned is left alone). Does NOT deploy the change -
@@ -43,11 +42,12 @@ description:
     device.
   - B(Provisional) - the exact request bodies for the write operations
     (creating the policy container, the connection profile, the
-    self-signed certificate, the device assignment, and the Secure Client
-    license capability) were derived from FMC's own REST API
-    documentation, sibling-feature conventions, and (for the connection
-    profile's authentication method and the license capability) a real
-    deploy-time error report - none of those have been re-verified
+    self-signed certificate, the device assignment, the device
+    certificate-enrollment request, and the Secure Client license
+    capability) were derived from FMC's own REST API documentation,
+    sibling-feature conventions, and (for the connection profile's
+    authentication method and the two device-level prerequisites) a real
+    deploy-time error report - none of those three have been re-verified
     against a live deploy yet. See
     cisco_sccfm_core.services.inventory.ftd_ravpn_service docstrings for
     the full confirmed/provisional history.
@@ -185,6 +185,11 @@ policy_assignment:
     (created or pre-existing).
   returned: success
   type: dict
+certificate_enrolled:
+  description: Whether this run enrolled cert_name's trustpoint on device_name (false when the
+    RA VPN policy already existed, since enrollment is only attempted on first creation).
+  returned: success
+  type: bool
 secure_client_license_assigned:
   description: Whether device_name (already, or newly) has the Secure Client license capability.
   returned: success
@@ -257,6 +262,7 @@ def run_module() -> None:
         service = FtdRaVpnService(config=config)
         domain_uid = service.get_cdfmc_domain_uid()
         changed = False
+        certificate_enrolled = False
 
         stage = "resolving the target device id"
         device_id = service.get_fmc_device_id(domain_uid, device_name)
@@ -273,6 +279,7 @@ def run_module() -> None:
                     ra_vpn_policy={},
                     connection_profile={},
                     policy_assignment={},
+                    certificate_enrolled=False,
                     secure_client_license_assigned=False,
                 )
             stage = "assigning the Secure Client license to the device"
@@ -304,6 +311,7 @@ def run_module() -> None:
                     ra_vpn_policy={},
                     connection_profile={},
                     policy_assignment={},
+                    certificate_enrolled=False,
                     secure_client_license_assigned=True,
                 )
 
@@ -321,6 +329,10 @@ def run_module() -> None:
                 anyconnect_images=[anyconnect_image_ref] if anyconnect_image_ref else None,
                 enable_dtls=enable_dtls,
             )
+
+            stage = "enrolling the trustpoint certificate on the device"
+            service.enroll_certificate_on_device(domain_uid, device_id, device_name, cert_ref)
+            certificate_enrolled = True
             changed = True
         else:
             stage = "resolving the group policy reference"
@@ -345,6 +357,7 @@ def run_module() -> None:
                     ra_vpn_policy=policy,
                     connection_profile={},
                     policy_assignment={},
+                    certificate_enrolled=certificate_enrolled,
                     secure_client_license_assigned=True,
                 )
             stage = "creating the connection profile"
@@ -372,6 +385,7 @@ def run_module() -> None:
                 ra_vpn_policy=policy,
                 connection_profile=profile,
                 policy_assignment={},
+                certificate_enrolled=certificate_enrolled,
                 secure_client_license_assigned=True,
             )
 
@@ -393,6 +407,7 @@ def run_module() -> None:
             ra_vpn_policy=policy,
             connection_profile=profile,
             policy_assignment=assignment,
+            certificate_enrolled=certificate_enrolled,
             secure_client_license_assigned=True,
         )
 

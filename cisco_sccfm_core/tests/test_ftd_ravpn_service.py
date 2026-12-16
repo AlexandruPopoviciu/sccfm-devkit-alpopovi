@@ -463,10 +463,42 @@ class TestCreateConnectionProfile:
 
 
 # ------------------------------------------------------------------
-# Device-level prerequisite (Secure Client license)
+# Device-level prerequisites (trustpoint enrollment, Secure Client license)
 # ------------------------------------------------------------------
 
 DEVICE_ID = "00505681-B560-0ed3-0000-021474840000"
+DEVICE_NAME = "ftd-ravpn"
+
+SAMPLE_CERT_ENROLLMENT_REQUEST_RESULT = {
+    "id": "00505681-B560-0ed3-0000-021474841111",
+    "type": "CertEnrollmentRequest",
+}
+
+
+class TestEnrollCertificateOnDevice:
+    def test_posts_to_manage_certificates(self, service: FtdRaVpnService) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_http(
+            self_inner: Any, *, url: str, method: str = "GET", data: Any = None
+        ) -> dict[str, Any]:
+            captured["url"] = url
+            captured["method"] = method
+            captured["body"] = json.loads(data) if data is not None else None
+            return SAMPLE_CERT_ENROLLMENT_REQUEST_RESULT
+
+        with patch.object(FtdRaVpnService, "_http_request", fake_http):
+            result = service.enroll_certificate_on_device(
+                DOMAIN_UID, DEVICE_ID, DEVICE_NAME, _object_ref(SAMPLE_CERT_ENROLLMENT)
+            )
+
+        assert result == SAMPLE_CERT_ENROLLMENT_REQUEST_RESULT
+        assert captured["method"] == "POST"
+        assert captured["url"].endswith("devices/operational/managecertificates")
+        assert captured["body"]["targets"] == [
+            {"id": DEVICE_ID, "name": DEVICE_NAME, "type": "Device"}
+        ]
+        assert captured["body"]["certEnrollment"] == _object_ref(SAMPLE_CERT_ENROLLMENT)
 
 
 class TestAssignSecureClientLicense:
