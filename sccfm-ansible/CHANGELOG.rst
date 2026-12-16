@@ -21,6 +21,15 @@ Minor Changes
 - cisco.sccfm.register_cdfmc_ftd now also waits for the device to report an ONLINE
   connectivity state (up to 30 minutes) before returning.
 
+v0.45.1
+========
+
+Bugfixes
+--------
+
+- Fixed CI setup failing with pipx 1.20 and later by installing pipx into a private job
+  directory instead of the runner's shared pipx home.
+
 v0.45.0
 ========
 

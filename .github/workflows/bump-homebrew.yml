@@ -126,10 +126,10 @@ jobs:
           TAPS="$(brew --repository)/Library/Taps/ciscodevnet"
           mkdir -p "$TAPS"
           ln -sfn "$GITHUB_WORKSPACE/tap" "$TAPS/homebrew-tap"
+          brew trust --tap ciscodevnet/tap
 
       - name: Update url + sha256 and regenerate resources
         env:
-          HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
           SDIST_URL: ${{ steps.sdist.outputs.url }}
           SDIST_SHA: ${{ steps.sdist.outputs.sha256 }}
           VERSION: ${{ steps.ver.outputs.version }}
@@ -182,8 +182,6 @@ jobs:
 
 
       - name: Validate the formula
-        env:
-          HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
         run: |
           set -euo pipefail
           brew style "${FORMULA}"

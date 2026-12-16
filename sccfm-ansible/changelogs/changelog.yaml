@@ -18,6 +18,13 @@ releases:
           ONLINE connectivity state (up to 30 minutes) before returning.
     fragments: []
     release_date: '2026-12-16'
+  0.45.1:
+    changes:
+      bugfixes:
+        - Fixed CI setup failing with pipx 1.20 and later by installing pipx into a
+          private job directory instead of the runner's shared pipx home.
+    fragments: []
+    release_date: '2026-12-14'
   0.45.0:
     changes:
       minor_changes:
