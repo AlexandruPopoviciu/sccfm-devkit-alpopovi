@@ -42,13 +42,14 @@ description:
     device.
   - B(Provisional) - the exact request bodies for the write operations
     (creating the policy container, the connection profile, the
-    self-signed certificate, the device assignment, the device
-    certificate-enrollment request, and the Secure Client license
-    capability) were derived from FMC's own REST API documentation,
-    sibling-feature conventions, and (for the connection profile's
-    authentication method and the two device-level prerequisites) a real
-    deploy-time error report - none of those three have been re-verified
-    against a live deploy yet. See
+    self-signed certificate, the device assignment, and the Secure Client
+    license capability) were derived from FMC's own REST API
+    documentation, sibling-feature conventions, and (for the connection
+    profile's authentication method) a real deploy-time error report -
+    none of those have been re-verified against a live deploy yet. The
+    device certificate-enrollment request body, by contrast, is confirmed
+    against a real deploy-time error report (an earlier guessed body was
+    rejected with HTTP 422 "Unrecognized Field 'targets'"). See
     cisco_sccfm_core.services.inventory.ftd_ravpn_service docstrings for
     the full confirmed/provisional history.
 options:
@@ -331,7 +332,7 @@ def run_module() -> None:
             )
 
             stage = "enrolling the trustpoint certificate on the device"
-            service.enroll_certificate_on_device(domain_uid, device_id, device_name, cert_ref)
+            service.enroll_certificate_on_device(domain_uid, device_id, cert_ref)
             certificate_enrolled = True
             changed = True
         else:

@@ -467,7 +467,6 @@ class TestCreateConnectionProfile:
 # ------------------------------------------------------------------
 
 DEVICE_ID = "00505681-B560-0ed3-0000-021474840000"
-DEVICE_NAME = "ftd-ravpn"
 
 SAMPLE_CERT_ENROLLMENT_REQUEST_RESULT = {
     "id": "00505681-B560-0ed3-0000-021474841111",
@@ -489,16 +488,26 @@ class TestEnrollCertificateOnDevice:
 
         with patch.object(FtdRaVpnService, "_http_request", fake_http):
             result = service.enroll_certificate_on_device(
-                DOMAIN_UID, DEVICE_ID, DEVICE_NAME, _object_ref(SAMPLE_CERT_ENROLLMENT)
+                DOMAIN_UID, DEVICE_ID, _object_ref(SAMPLE_CERT_ENROLLMENT)
             )
 
         assert result == SAMPLE_CERT_ENROLLMENT_REQUEST_RESULT
         assert captured["method"] == "POST"
         assert captured["url"].endswith("devices/operational/managecertificates")
-        assert captured["body"]["targets"] == [
-            {"id": DEVICE_ID, "name": DEVICE_NAME, "type": "Device"}
+        assert captured["body"]["action"] == "ENROLL"
+        assert captured["body"]["deviceCertificates"] == [
+            {
+                "deviceId": DEVICE_ID,
+                "certificates": [
+                    {
+                        "certificate": {
+                            "id": SAMPLE_CERT_ENROLLMENT["id"],
+                            "type": SAMPLE_CERT_ENROLLMENT["type"],
+                        }
+                    }
+                ],
+            }
         ]
-        assert captured["body"]["certEnrollment"] == _object_ref(SAMPLE_CERT_ENROLLMENT)
 
 
 class TestAssignSecureClientLicense:

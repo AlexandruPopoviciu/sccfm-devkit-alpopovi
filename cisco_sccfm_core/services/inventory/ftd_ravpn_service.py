@@ -143,15 +143,15 @@ _PKCS12_PASSPHRASE_FIELD = "pkcs12Passphrase"
 #: "operational action" resource under devices/, not a per-device nested
 #: collection - same category FMC uses for things like triggering
 #: device-level upgrades, rather than a CRUD sub-resource.
-#: PROVISIONAL again for everything past the path itself: the request body
-#: shape (how the target device and the CertEnrollment are referenced,
-#: whether there's an explicit action/type discriminator) and the response
-#: shape (synchronous result vs. an async CdoTransaction/task like deploy)
-#: are both guesses below, modeled on this file's own confirmed-live
-#: "attach an object to a device" shape (assign_ra_vpn_policy_to_device's
-#: targets: [{id, name, type: "Device"}]). CONFIRM both via a manual POST
-#: through the cdFMC API Explorer before trusting this against a live
-#: deploy.
+#: The request body shape is also CONFIRMED (2026-12-16, reported
+#: directly): an {"action": "ENROLL", "deviceCertificates": [...]} body,
+#: not the targets: [{id, name, type}] shape this file's other
+#: "attach an object to a device" calls use (e.g.
+#: assign_ra_vpn_policy_to_device) - an earlier guess modeled on that
+#: pattern sent "targets" and was rejected live with HTTP 422
+#: "Unrecognized Field 'targets' in request payload". Response shape
+#: (synchronous result vs. an async CdoTransaction/task like deploy) is
+#: still unconfirmed - see enroll_certificate_on_device's docstring.
 _MANAGE_CERTIFICATES_PATH = "devices/operational/managecertificates"
 
 
@@ -651,21 +651,25 @@ class FtdRaVpnService:
         return self._get(domain_uid, f"{_DEVICE_RECORDS_PATH}/{device_id}")
 
     def enroll_certificate_on_device(
-        self, domain_uid: str, device_id: str, device_name: str, cert_ref: dict[str, Any]
+        self, domain_uid: str, device_id: str, cert_ref: dict[str, Any]
     ) -> dict[str, Any]:
         """Enroll *cert_ref* (an existing CertEnrollment object reference)
         on *device_id*, via the devices/operational/managecertificates
         action resource.
 
-        PROVISIONAL (2026-12-16) - the path itself is confirmed real, but
-        this request body is a guess, modeled on this file's own
-        confirmed-live "attach an object to a device" shape
-        (assign_ra_vpn_policy_to_device's targets: [{id, name, type:
-        "Device"}]). Whether the response is synchronous or an async
-        CdoTransaction/task (like deploy_cdfmc_ftd) is also unconfirmed -
-        this assumes synchronous for now. CONFIRM both via a manual POST
-        through the cdFMC API Explorer before trusting this against a
-        live deploy.
+        CONFIRMED (2026-12-16, reported directly) - both the path and this
+        request body shape. The body is keyed by an "action" discriminator
+        ("ENROLL") plus a deviceCertificates list, one entry per device,
+        each carrying its own certificates list of {certificate: {id,
+        type}} references - a different, stricter shape from this file's
+        other "attach an object to a device" calls (e.g.
+        assign_ra_vpn_policy_to_device's {id, name, type} targets), so it
+        wasn't guessable from that pattern alone: the confirmed example
+        only carries id/type on the nested certificate object, no "name",
+        so that field is dropped here rather than forwarding cert_ref
+        as-is. Response shape (synchronous vs. an async
+        CdoTransaction/task like deploy_cdfmc_ftd) is still unconfirmed -
+        this assumes synchronous for now.
 
         Not idempotent against repeat calls - there is no known GET for
         this resource to check existing enrollment state first (unlike
@@ -674,9 +678,15 @@ class FtdRaVpnService:
         first creating the RA VPN policy, not on every module run).
         """
         body = {
-            "type": "CertEnrollmentRequest",
-            "targets": [{"id": device_id, "name": device_name, "type": "Device"}],
-            "certEnrollment": cert_ref,
+            "action": "ENROLL",
+            "deviceCertificates": [
+                {
+                    "deviceId": device_id,
+                    "certificates": [
+                        {"certificate": {"id": cert_ref.get("id"), "type": cert_ref.get("type")}}
+                    ],
+                }
+            ],
         }
         return self._post(domain_uid, _MANAGE_CERTIFICATES_PATH, body)
 
