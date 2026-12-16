@@ -4,6 +4,16 @@ Cisco SCCFM Collection Release Notes
 
 .. contents:: Topics
 
+v0.47.0
+========
+
+Minor Changes
+-------------
+
+- Added cisco.sccfm.create_s2s_vpn_tunnel and cisco.sccfm.create_s2s_vpn_endpoint for
+  creating route-based (VTI) site-to-site VPN topologies and their endpoints between FTDs
+  (or an FTD and an extranet peer) on cdFMC.
+
 v0.46.0
 ========
 

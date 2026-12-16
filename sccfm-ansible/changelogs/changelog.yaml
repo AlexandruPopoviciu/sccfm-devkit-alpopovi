@@ -2,6 +2,14 @@
 ancestor: null
 # sccfm-release-retarget-seed: 0.39.0
 releases:
+  0.47.0:
+    changes:
+      minor_changes:
+        - Added cisco.sccfm.create_s2s_vpn_tunnel and cisco.sccfm.create_s2s_vpn_endpoint
+          for creating route-based (VTI) site-to-site VPN topologies and their endpoints
+          between FTDs (or an FTD and an extranet peer) on cdFMC.
+    fragments: []
+    release_date: '2026-12-16'
   0.46.0:
     changes:
       minor_changes:
