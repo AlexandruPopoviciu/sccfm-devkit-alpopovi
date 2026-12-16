@@ -1,3 +1,21 @@
+## v0.46.0 (2026-12-16)
+
+### Feat
+
+- add cdFMC VTI interface creation module
+- add cdFMC platform settings policy assignment module
+- add access policy clone/create modules and fix PR review findings
+- FTD interface config, security zones, and registration wait-for-online
+
+### Fix
+
+- add release notes
+- add missing test for cdfmc_device_lookup and fix consistency-check false positive _request_timeout
+- update expected Ansible module count for release verification
+- address PR review findings in cdFMC services and Ansible modules
+- satisfy Ansible sanity validate-modules for new FTD modules
+- satisfy PR consistency check and mypy for FTD interface/zone services
+
 ## v0.45.0 (2026-12-04)
 
 ### Feat
