@@ -19,7 +19,11 @@ description:
     the "SSL is all we'll be using" guidance in the manual RAVPN
     onboarding runbook for FTD.
   - If C(cert_name) does not already exist as a certificate enrollment
-    object, a new self-signed one is created automatically.
+    object, a new one is created automatically as a PKCS12 upload (a
+    throwaway self-signed RSA key/cert pair generated locally and bundled
+    as PKCS12) - matching the manual RAVPN onboarding runbook's documented
+    certificate step, which uses PKCS12 file upload rather than FMC's own
+    self-signed enrollment type.
   - If C(group_policy_name) is omitted, FMC's built-in C(DfltGrpPolicy) is
     referenced - this module does not create custom group policies.
   - Also enrolls C(cert_name)'s trustpoint on C(device_name) and assigns
@@ -68,8 +72,9 @@ options:
     description:
       - Name of the certificate-enrollment object to use as the RA VPN's
         SSL server identity certificate.
-      - Created automatically as a self-signed certificate if an
-        enrollment object with this name doesn't already exist.
+      - Created automatically as a PKCS12-uploaded certificate (a
+        locally-generated self-signed key/cert pair) if an enrollment
+        object with this name doesn't already exist.
     required: true
     type: str
   group_policy_name:
@@ -92,9 +97,10 @@ options:
     description:
       - FMC C(authenticationMethod) value for the connection profile.
       - This module does not yet expose a way to reference an external
-        AAA server, so the connection profile is always created for
-        C(LOCAL) authentication regardless of this value - kept for
-        forward compatibility once an AAA-server option is added.
+        AAA server, so the connection profile is always created with
+        C(useLocalAsPrimaryAuthServer) set instead of a primary
+        authentication server - kept for forward compatibility once an
+        AAA-server option is added.
     required: false
     type: str
     default: AAA_ONLY
@@ -306,8 +312,8 @@ def run_module() -> None:
                 )
 
             if cert_ref is None:
-                stage = "creating self-signed certificate enrollment"
-                cert_ref = service.create_self_signed_cert_enrollment(domain_uid, cert_name)
+                stage = "creating PKCS12 certificate enrollment"
+                cert_ref = service.create_pkcs12_cert_enrollment(domain_uid, cert_name)
 
             stage = "creating the RA VPN policy container"
             policy = service.create_ra_vpn_policy(

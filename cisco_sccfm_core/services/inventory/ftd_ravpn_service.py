@@ -35,12 +35,21 @@ docstring is updated:
     on-prem/fmce module only - not yet confirmed reachable via this proxy)
   - object/securityzones (standard FMC path - not yet queried live)
 
-In particular, how to express "LOCAL" authentication (the manual RAVPN
-runbook's instruction for FTD connection profiles) is NOT yet confirmed -
-the only live-documented example used a real AAA/LDAP IdentityRealm
-object, not an obvious "LOCAL" sentinel. If create_connection_profile with
-no primary_authentication_server fails live, that's the next thing to
-pin down.
+How to express "LOCAL" authentication (the manual RAVPN runbook's
+instruction for FTD connection profiles) went through three theories -
+see create_connection_profile's docstring for the full history. As of
+2026-12-16 the live-confirmed shape is authenticationMethod="AAA_ONLY" +
+useLocalAsPrimaryAuthServer=true, with NO explicit realm/authentication-
+server field anywhere on the connection profile itself - pulled straight
+from a real connection profile ("manual-test") created end-to-end through
+the FMC wizard UI, not guessed. That is the SAME shape an earlier,
+RETRACTED attempt already used and which failed live deploy with
+"Authentication Server is not configured" - the working theory for why
+THIS attempt might succeed where that one didn't is that the wizard's
+required "Local Realm" selection is a domain-level prerequisite (a Realm
+object of type LOCAL has to exist somewhere in the domain) rather than a
+per-connection-profile field - see find_local_realm. This is still NOT
+reconfirmed against a live deploy - next Jenkins run must settle it.
 
 This module also does NOT yet handle assigning the RA VPN policy to a
 target device or triggering deploy - those are believed to be separate
@@ -52,11 +61,22 @@ its own; don't assume it is without checking.
 
 from __future__ import annotations
 
+import base64
+import datetime
 import json
+import secrets
 import ssl
 import urllib.error
 import urllib.request
 from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization.pkcs12 import (
+    serialize_key_and_certificates,
+)
+from cryptography.x509.oid import NameOID
 
 from cisco_sccfm_core.factories import ApiClientFactory
 from cisco_sccfm_core.services.inventory.inventory_service import InventoryService
@@ -68,6 +88,7 @@ _GROUP_POLICIES_PATH = "object/grouppolicies"
 _SECURITY_ZONES_PATH = "object/securityzones"
 _CERT_ENROLLMENTS_PATH = "object/certenrollments"
 _ANYCONNECT_PACKAGES_PATH = "object/anyconnectpackages"
+_REALMS_PATH = "object/realms"
 _RAVPN_POLICIES_PATH = "policy/ravpns"
 _DEVICE_RECORDS_PATH = "devices/devicerecords"
 #: Generic FMC policy-to-device assignment collection - PROVISIONAL for RA VPN
@@ -112,6 +133,18 @@ _DEVICE_CERTIFICATE_TYPE = "Certificate"
 #: GET a real devicerecord that already has Secure Client licensed through
 #: the UI and compare its license_caps value against this guess.
 _SECURE_CLIENT_LICENSE_CAP = "VPNOnly"
+
+#: PROVISIONAL (2026-12-16) - field names for enrollmentType=PKCS12. Only
+#: "pkcs12Content" is grounded in prior investigation (see
+#: create_self_signed_cert_enrollment's docstring: a real PKCS12 POST
+#: example was seen once in the API Explorer, just never used because this
+#: service went the self-signed route first). "pkcs12Passphrase" is a new,
+#: unconfirmed guess following that same naming convention - CONFIRM both
+#: via a manual POST through the cdFMC API Explorer before trusting this
+#: against a live tenant, same discipline as every other guess in this
+#: file.
+_PKCS12_CONTENT_FIELD = "pkcs12Content"
+_PKCS12_PASSPHRASE_FIELD = "pkcs12Passphrase"
 
 
 class FtdRaVpnNotFoundError(LookupError):
@@ -213,6 +246,29 @@ class FtdRaVpnService:
         """Return an {id, name, type} reference to an existing certificate
         enrollment object named *name*, or None if it doesn't exist yet."""
         for item in self._list(domain_uid, _CERT_ENROLLMENTS_PATH):
+            if item.get("name") == name:
+                return _object_ref(item)
+        return None
+
+    def find_local_realm(self, domain_uid: str, name: str) -> dict[str, Any] | None:
+        """Return an {id, name, type} reference to an existing Realm object
+        named *name*, or None if it doesn't exist yet.
+
+        PROVISIONAL (2026-12-16): a real connection profile ("manual-test")
+        created end-to-end through the FMC wizard UI with "Authentication
+        Server: LOCAL" + "Local Realm: test-realm" selected shows NO
+        explicit realm reference anywhere on the connection profile object
+        itself - see create_connection_profile's docstring. The working
+        theory is that the wizard's "Local Realm" requirement is really a
+        domain-level prerequisite (a Realm object has to exist in the
+        domain before authenticationMethod=AAA_ONLY +
+        useLocalAsPrimaryAuthServer=true will deploy), not a field this
+        service needs to send anywhere. This lookup exists so that theory
+        can be checked/surfaced, NOT because any write path currently
+        references its result - not yet wired into create_connection_profile
+        or the Ansible module pending live deploy confirmation.
+        """
+        for item in self._list(domain_uid, _REALMS_PATH):
             if item.get("name") == name:
                 return _object_ref(item)
         return None
@@ -354,6 +410,53 @@ class FtdRaVpnService:
         created = self._post(domain_uid, _CERT_ENROLLMENTS_PATH, body)
         return _object_ref(created)
 
+    def create_pkcs12_cert_enrollment(self, domain_uid: str, name: str) -> dict[str, Any]:
+        """Create a PKCS12-type certificate-enrollment object named *name*,
+        generating a throwaway self-signed RSA key/cert pair locally and
+        uploading it as the PKCS12 bundle.
+
+        PROVISIONAL (2026-12-16) - added because the manual RAVPN runbook's
+        documented working certificate path for the "Access and
+        Certificate" wizard step is explicitly PKCS12 file upload ("choose
+        the + icon to add a new certificate and choose PKCS12 file as the
+        type. Select SSL Server for validation usage"), NOT self-signed -
+        create_self_signed_cert_enrollment follows a different,
+        undocumented path that may require FMC to generate/sign the key
+        pair on the device itself as a separate step this service doesn't
+        trigger (still unconfirmed - see that method and
+        enroll_certificate_on_device's docstrings). PKCS12 sidesteps that
+        question entirely: the complete key+cert bundle is generated here
+        and uploaded as-is, no device-side generation needed.
+
+        Field names are guessed - see _PKCS12_CONTENT_FIELD/
+        _PKCS12_PASSPHRASE_FIELD's module-level comment. Only
+        "pkcs12Content" traces back to a real (if second-hand) API Explorer
+        example; "pkcs12Passphrase" is a fresh guess. certificateParameters
+        .commonName is deliberately omitted here (unlike the self-signed
+        path) since the uploaded cert already carries its own CN and the
+        self-signed path's "commonName is mandatory" error explicitly
+        named "SelfSignedCertficate enrollment type objects" as the
+        reason - whether PKCS12 has the same requirement is unconfirmed.
+        CONFIRM this whole body via a manual POST through the cdFMC API
+        Explorer before trusting it against a live tenant.
+        """
+        passphrase = secrets.token_urlsafe(16)
+        pkcs12_bytes = _generate_self_signed_pkcs12(common_name=name, passphrase=passphrase)
+        body = {
+            "name": name,
+            "type": "CertEnrollment",
+            "enrollmentType": "PKCS12",
+            _PKCS12_CONTENT_FIELD: base64.b64encode(pkcs12_bytes).decode("ascii"),
+            _PKCS12_PASSPHRASE_FIELD: passphrase,
+            "validationUsage": {
+                "ipsecClient": False,
+                "sslClient": False,
+                "sslServer": True,
+            },
+        }
+        created = self._post(domain_uid, _CERT_ENROLLMENTS_PATH, body)
+        return _object_ref(created)
+
     def create_ra_vpn_policy(
         self,
         domain_uid: str,
@@ -444,17 +547,48 @@ class FtdRaVpnService:
         profile) was misleading: that profile is never itself deployed, so
         it was never run through this same validation.
 
-        New approach, grounded in the FTD/ASA CLI directly rather than a
-        guessed object reference: the manual RAVPN runbook's "LOCAL"
-        instruction corresponds to the CLI's reserved
-        C(authentication-server-group LOCAL) keyword, which is a distinct
-        authentication method, not AAA_ONLY with a local fallback. So when
-        primary_authentication_server is omitted, authenticationMethod is
-        now forced to "LOCAL" (regardless of what the caller passed) and
-        no useLocalAsPrimaryAuthServer/primaryAuthenticationServer fields
-        are sent at all. NOT YET verified live against a real deploy -
-        next Jenkins run against ftd-ravpn-basic.json should confirm or
-        rule this out the same way the previous theory was ruled out.
+        RETRACTED 2026-12-15 (second attempt, "LOCAL" sentinel theory):
+        grounded in the FTD/ASA CLI's reserved C(authentication-server-group
+        LOCAL) keyword, authenticationMethod was forced to the literal
+        string "LOCAL" (no useLocalAsPrimaryAuthServer/
+        primaryAuthenticationServer at all) whenever
+        primary_authentication_server was omitted. Superseded below before
+        ever being run through a live deploy - the FMC wizard UI itself
+        settled the question instead.
+
+        RESOLVED 2026-12-16 (grounded in a real wizard-created object, not
+        a guess): walked the actual FMC "Remote Access VPN" wizard UI
+        end-to-end for a manual-test connection profile with
+        "Authentication Method: AAA Only", "Authentication Server: LOCAL",
+        "Local Realm: test-realm" selected, then pulled the resulting
+        connection profile back out via
+        GET policy/ravpns/{id}/connectionprofiles through the cdFMC API
+        Explorer. Its real body:
+            "authenticationMethod": "AAA_ONLY",
+            "useLocalAsPrimaryAuthServer": true,
+            "groupPolicy": {...},
+        with NO "localRealm"/"authenticationServer"/realm-reference field
+        anywhere on the object, despite the wizard requiring "Local Realm"
+        to be selected before letting you proceed past that page. So:
+        authenticationMethod="AAA_ONLY" + useLocalAsPrimaryAuthServer=true
+        is restored below as the no-primary-authentication-server shape -
+        this is the EXACT same shape the 2026-12-15 RETRACTED (first)
+        attempt already tried and which failed live deploy with
+        "Authentication Server is not configured".
+
+        The working theory for why this attempt might succeed where that
+        one didn't: the wizard's "Local Realm" requirement is a domain-
+        level prerequisite (some Realm object has to exist in the domain,
+        regardless of whether anything references it directly from the
+        connection profile) rather than a connection-profile field - see
+        find_local_realm. NOT YET reconfirmed against a live deploy - if
+        the next Jenkins run against ftd-ravpn-basic.json still fails with
+        the same "Authentication Server is not configured" error, that
+        theory is wrong and this shape needs to be abandoned for something
+        else entirely (e.g. primary_authentication_server may need to be
+        mandatory, pointing at a Realm object, contradicting the wizard's
+        own UI output above - don't assume this docstring's theory is
+        correct just because it's the most recent one tried).
 
         When a caller DOES pass primary_authentication_server (e.g. an
         external RADIUS/LDAP IdentityRealm reference - confirmed as a
@@ -465,25 +599,20 @@ class FtdRaVpnService:
         example is likely a stale/generic/cross-platform snapshot - trust
         live tenant data over it wherever they disagree), *authentication_method*
         is sent as given (default "AAA_ONLY") together with the explicit
-        reference - this path is unaffected by the RETRACTED note above,
+        reference - this path is unaffected by either RETRACTED note above,
         since it was never the one that failed deploy.
         """
         path = f"{_RAVPN_POLICIES_PATH}/{container_id}/connectionprofiles"
+        body: dict[str, Any] = {
+            "name": name,
+            "type": "RaVpnConnectionProfile",
+            "authenticationMethod": authentication_method,
+            "groupPolicy": group_policy,
+        }
         if primary_authentication_server is None:
-            body: dict[str, Any] = {
-                "name": name,
-                "type": "RaVpnConnectionProfile",
-                "authenticationMethod": "LOCAL",
-                "groupPolicy": group_policy,
-            }
+            body["useLocalAsPrimaryAuthServer"] = True
         else:
-            body = {
-                "name": name,
-                "type": "RaVpnConnectionProfile",
-                "authenticationMethod": authentication_method,
-                "groupPolicy": group_policy,
-                "primaryAuthenticationServer": primary_authentication_server,
-            }
+            body["primaryAuthenticationServer"] = primary_authentication_server
         if group_alias:
             body["groupAlias"] = [{"aliasName": group_alias, "enabled": True}]
         return self._post(domain_uid, path, body)
@@ -678,6 +807,36 @@ class FtdRaVpnService:
         if not raw:
             return {}
         return dict(json.loads(raw))
+
+
+def _generate_self_signed_pkcs12(*, common_name: str, passphrase: str) -> bytes:
+    """Generate a throwaway self-signed RSA key/cert pair and bundle it as
+    PKCS12 bytes, for uploading as a CertEnrollment's PKCS12 content.
+
+    Local generation only - this does not need to match anything FMC
+    already has, since both the bundle and *passphrase* are uploaded
+    together in the same request (see create_pkcs12_cert_enrollment).
+    """
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=825))
+        .sign(key, hashes.SHA256())
+    )
+    return serialize_key_and_certificates(
+        name=common_name.encode("utf-8"),
+        key=key,
+        cert=cert,
+        cas=None,
+        encryption_algorithm=serialization.BestAvailableEncryption(passphrase.encode("utf-8")),
+    )
 
 
 def _object_ref(item: dict[str, Any]) -> dict[str, Any]:

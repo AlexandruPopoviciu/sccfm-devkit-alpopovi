@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from typing import Any
 
 from scc_firewall_manager_sdk import ApiClient
 
@@ -40,7 +41,7 @@ class CdfmcNetworkAnalysisAndIntrusionPolicySettingService:
     def __init__(self, config: ConfigLike) -> None:
         self._api_client: ApiClient = ApiClientFactory().build(config)
 
-    def get_setting(self, domain_uid: str, policy_id: str) -> dict:
+    def get_setting(self, domain_uid: str, policy_id: str) -> dict[str, Any]:
         """Return the single Network Analysis and Intrusion Policy setting object
         for this access policy, as a raw dict (preserves every field FMC returns,
         including ones this service doesn't otherwise model)."""
@@ -60,8 +61,8 @@ class CdfmcNetworkAnalysisAndIntrusionPolicySettingService:
         response = self._api_client.call_api(*params)
         read_response: Callable[[], object] = response.read
         read_response()
-        data = json.loads(response.data)
-        items = data.get("items", [])
+        data: dict[str, Any] = json.loads(response.data)
+        items: list[dict[str, Any]] = data.get("items", [])
         if not items:
             raise ValueError(
                 "No Network Analysis and Intrusion Policy setting found for access "
@@ -74,10 +75,10 @@ class CdfmcNetworkAnalysisAndIntrusionPolicySettingService:
         domain_uid: str,
         policy_id: str,
         *,
-        base_ips_policy: dict,
-        base_ips_variable_set: dict,
-        default_network_analysis_policy: dict,
-    ) -> dict:
+        base_ips_policy: dict[str, Any],
+        base_ips_variable_set: dict[str, Any],
+        default_network_analysis_policy: dict[str, Any],
+    ) -> dict[str, Any]:
         """Update the three configurable references on this setting, leaving
         every other field (links, metadata, customNetworkAnalysisRules, ...)
         exactly as FMC last returned them - mirrors the real UI save captured
@@ -120,4 +121,5 @@ class CdfmcNetworkAnalysisAndIntrusionPolicySettingService:
         response = self._api_client.call_api(*params)
         read_response: Callable[[], object] = response.read
         read_response()
-        return json.loads(response.data)
+        updated: dict[str, Any] = json.loads(response.data)
+        return updated

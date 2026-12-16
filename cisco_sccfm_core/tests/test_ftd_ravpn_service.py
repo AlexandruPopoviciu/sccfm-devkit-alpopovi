@@ -15,11 +15,13 @@ policies) have been confirmed live as of 2026-12-07.
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from cryptography.hazmat.primitives.serialization import pkcs12 as pkcs12_mod
 from scc_firewall_manager_sdk import DevicePage, EntityType
 
 from cisco_sccfm_core.services.inventory.ftd_ravpn_service import (
@@ -48,6 +50,12 @@ SAMPLE_CERT_ENROLLMENT = {
     "id": "00505681-B560-0ed3-0000-012884903333",
     "name": "RAVPN-SelfSigned-Cert",
     "type": "CertEnrollment",
+}
+
+SAMPLE_LOCAL_REALM = {
+    "id": "00505681-B560-0ed3-0000-012884904444",
+    "name": "test-realm",
+    "type": "Realm",
 }
 
 SAMPLE_ANYCONNECT_IMAGE = {
@@ -222,6 +230,21 @@ class TestFindCertEnrollment:
             assert service.find_cert_enrollment(DOMAIN_UID, "NoSuchCert") is None
 
 
+class TestFindLocalRealm:
+    def test_finds_existing(self, service: FtdRaVpnService) -> None:
+        with patch.object(
+            FtdRaVpnService,
+            "_http_request",
+            _stub_http([{"items": [SAMPLE_LOCAL_REALM]}]),
+        ):
+            result = service.find_local_realm(DOMAIN_UID, "test-realm")
+        assert result == _object_ref(SAMPLE_LOCAL_REALM)
+
+    def test_returns_none_when_missing(self, service: FtdRaVpnService) -> None:
+        with patch.object(FtdRaVpnService, "_http_request", _stub_http([{"items": []}])):
+            assert service.find_local_realm(DOMAIN_UID, "NoSuchRealm") is None
+
+
 class TestFindAnyconnectImage:
     def test_returns_first_when_name_omitted(self, service: FtdRaVpnService) -> None:
         with patch.object(
@@ -357,6 +380,40 @@ def _fake_http_capturing_post(captured: dict[str, Any], response: dict[str, Any]
     return fake_http
 
 
+class TestCreatePkcs12CertEnrollment:
+    def test_builds_pkcs12_body(self, service: FtdRaVpnService) -> None:
+        captured: dict[str, Any] = {}
+
+        with patch.object(
+            FtdRaVpnService,
+            "_http_request",
+            _fake_http_capturing_post(captured, SAMPLE_CERT_ENROLLMENT),
+        ):
+            result = service.create_pkcs12_cert_enrollment(DOMAIN_UID, "RAVPN-PKCS12-Cert")
+
+        assert result == _object_ref(SAMPLE_CERT_ENROLLMENT)
+        body = captured["body"]
+        assert body["type"] == "CertEnrollment"
+        assert body["enrollmentType"] == "PKCS12"
+        assert body["validationUsage"] == {
+            "ipsecClient": False,
+            "sslClient": False,
+            "sslServer": True,
+        }
+        pkcs12_content = body["pkcs12Content"]
+        pkcs12_passphrase = body["pkcs12Passphrase"]
+        assert isinstance(pkcs12_content, str) and pkcs12_content
+        assert isinstance(pkcs12_passphrase, str) and pkcs12_passphrase
+        # Content must be valid base64-encoded PKCS12 bytes, decryptable with
+        # the passphrase sent alongside it in the same request body.
+        decoded = base64.b64decode(pkcs12_content)
+        key, cert, _ = pkcs12_mod.load_key_and_certificates(
+            decoded, pkcs12_passphrase.encode("utf-8")
+        )
+        assert key is not None
+        assert cert is not None
+
+
 class TestCreateConnectionProfile:
     def test_defaults_to_local_authentication(self, service: FtdRaVpnService) -> None:
         captured: dict[str, Any] = {}
@@ -377,11 +434,11 @@ class TestCreateConnectionProfile:
         assert result == SAMPLE_CONNECTION_PROFILE
         body = captured["body"]
         assert body["type"] == "RaVpnConnectionProfile"
-        assert body["authenticationMethod"] == "LOCAL"
+        assert body["authenticationMethod"] == "AAA_ONLY"
+        assert body["useLocalAsPrimaryAuthServer"] is True
         assert body["groupPolicy"] == _object_ref(SAMPLE_GROUP_POLICY)
         assert body["groupAlias"] == [{"aliasName": "Employee-Tunnel", "enabled": True}]
         assert "primaryAuthenticationServer" not in body
-        assert "useLocalAsPrimaryAuthServer" not in body
 
     def test_uses_explicit_authentication_server_when_given(self, service: FtdRaVpnService) -> None:
         captured: dict[str, Any] = {}
