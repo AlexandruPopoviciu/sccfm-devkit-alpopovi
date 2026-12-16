@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
+
 from cisco_sccfm_core.services.inventory.cdfmc_access_policy_service import (
     CdfmcAccessPolicyService,
 )
@@ -16,6 +17,7 @@ from cisco_sccfm_core.services.inventory.cdfmc_access_policy_service import (
 
 def _mock_api_response(data: dict[str, Any]) -> Mock:
     response = Mock()
+    response.status = 200
     response.data = json.dumps(data).encode("utf-8")
     response.read.return_value = None
     return response
@@ -95,7 +97,7 @@ def test_get_or_create_access_policy_reuses_existing_without_posting() -> None:
     service._api_client = api_client
 
     policy, created = service.get_or_create_access_policy(
-        "domain-1", "hydra-vftd-BPR-1-AC", {"defaultAction": {"action": "BLOCK"}}
+        "domain-1", name="hydra-vftd-BPR-1-AC", payload={"defaultAction": {"action": "BLOCK"}}
     )
 
     assert created is False
@@ -114,7 +116,7 @@ def test_get_or_create_access_policy_creates_when_missing() -> None:
     service._api_client = api_client
 
     policy, created = service.get_or_create_access_policy(
-        "domain-1", "hydra-vftd-BPR-2-AC", {"defaultAction": {"action": "BLOCK"}}
+        "domain-1", name="hydra-vftd-BPR-2-AC", payload={"defaultAction": {"action": "BLOCK"}}
     )
 
     assert created is True
@@ -173,11 +175,7 @@ def test_clone_access_policy_raises_when_task_fails() -> None:
     api_client.param_serialize.return_value = ("POST", "https://example.test", {}, None, [])
     api_client.call_api.side_effect = [
         _mock_api_response(
-            {
-                "policies": [
-                    {"id": "source-policy-1", "metadata": {"task": {"id": "task-1"}}}
-                ]
-            }
+            {"policies": [{"id": "source-policy-1", "metadata": {"task": {"id": "task-1"}}}]}
         ),
         _mock_api_response({"status": "FAILED", "message": "boom"}),
     ]
@@ -193,11 +191,7 @@ def test_clone_access_policy_raises_on_timeout() -> None:
     api_client.param_serialize.return_value = ("POST", "https://example.test", {}, None, [])
     api_client.call_api.side_effect = [
         _mock_api_response(
-            {
-                "policies": [
-                    {"id": "source-policy-1", "metadata": {"task": {"id": "task-1"}}}
-                ]
-            }
+            {"policies": [{"id": "source-policy-1", "metadata": {"task": {"id": "task-1"}}}]}
         ),
         _mock_api_response({"status": "RUNNING"}),
         _mock_api_response({"status": "RUNNING"}),
@@ -206,12 +200,10 @@ def test_clone_access_policy_raises_on_timeout() -> None:
     service._api_client = api_client
 
     with patch(
-        "cisco_sccfm_core.services.inventory.cdfmc_access_policy_service.time.time",
+        "cisco_sccfm_core.services.inventory.cdfmc_access_policy_service.time.monotonic",
         side_effect=[0, 0, 100],
     ):
-        with patch(
-            "cisco_sccfm_core.services.inventory.cdfmc_access_policy_service.time.sleep"
-        ):
+        with patch("cisco_sccfm_core.services.inventory.cdfmc_access_policy_service.time.sleep"):
             with pytest.raises(TimeoutError):
                 service.clone_access_policy(
                     "domain-1",

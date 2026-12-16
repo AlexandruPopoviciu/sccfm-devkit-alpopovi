@@ -1,4 +1,4 @@
-.TH "SCCFM-CLI CONFIGURE" "1" "2026-11-17" "0.44.2" "sccfm-cli configure Manual"
+.TH "SCCFM-CLI CONFIGURE" "1" "2026-12-04" "0.45.0" "sccfm-cli configure Manual"
 .SH NAME
 sccfm-cli\-configure \- Configure API connectivity.
 .SH SYNOPSIS
@@ -11,8 +11,8 @@ Configure API connectivity.
 \fB\-\-config\-path\fP PATH
 Path to the configuration file (defaults to ~/.sccfm-cli/config.json).
 .TP
-\fB\-\-region\fP [int|us|eu|apj|au|uae|in|ci|aus]
-SCCFM region (int, us, eu, apj, au, uae, in, ci)  [required]
+\fB\-\-region\fP [int|us|eu|apj|au|uae|in|ci|scale|aus]
+SCCFM region (int, us, eu, apj, au, uae, in, ci, scale)  [required]
 .TP
 \fB\-\-api\-token\fP TEXT
 API token for the chosen region. Passing it directly is supported for compatibility but may expose it in process listings and shell history; prefer SCCFM_API_TOKEN or the hidden prompt.  [env var: SCCFM_API_TOKEN]

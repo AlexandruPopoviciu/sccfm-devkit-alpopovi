@@ -4,18 +4,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from ansible.module_utils.basic import AnsibleModule
-from scc_firewall_manager_sdk import ApiException
-
-from cisco_sccfm_core.errors import SccApiError
-from cisco_sccfm_core.services.inventory.cdfmc_access_policy_service import (
-    CdfmcAccessPolicyService,
-)
-
-from ..module_utils.config import base_argument_spec, create_config
-
 DOCUMENTATION = r"""
 ---
 module: create_cdfmc_access_policy
@@ -40,25 +28,22 @@ options:
     type: str
   payload:
     description: >-
-      Raw FMC AccessPolicy fields to send when creating the policy (e.g. C(defaultAction),
-      C(description)). C(name) and C(type) in this dict, if present, are ignored/overridden.
-      Only used when the policy does not already exist.
+      Raw FMC AccessPolicy fields to send when creating the policy. C(defaultAction) is
+      required when the policy does not already exist (e.g. C(description) is optional).
+      C(name) and C(type) in this dict, if present, are ignored/overridden. Only used when
+      the policy does not already exist.
     required: false
     type: dict
     default: {}
-  region:
-    description: SCCFM region (int, us, eu, apj, au, uae, in, or ci).
+  profile:
+    description: Named SCCFM profile configured by C(sccfm-cli configure).
     required: false
     type: str
-    env:
-      - name: SCCFM_REGION
-  api_token:
-    description: API token for SCCFM.
+    default: default
+  config_path:
+    description: Optional path to the canonical SCCFM profile configuration file.
     required: false
-    type: str
-    no_log: true
-    env:
-      - name: SCCFM_API_TOKEN
+    type: path
 author:
   - Cisco SCCFM Team (@CiscoDevNet)
 """
@@ -69,8 +54,7 @@ EXAMPLES = r"""
     domain_uid: "{{ cdfmc_domain_uid }}"
     name: "{{ item.name }}-AC"
     payload: "{{ item.access_control_policy_payload }}"
-    region: "{{ sccfm_region }}"
-    api_token: "{{ sccfm_api_token }}"
+    profile: default
   register: ac_policy_result
 
 - name: Use the created policy's uid when onboarding the device
@@ -79,6 +63,19 @@ EXAMPLES = r"""
     fmc_access_policy_uid: "{{ ac_policy_result.access_policy.uid }}"
     licenses: ["BASE"]
     profile: default
+
+- name: Create an access control policy using shared authentication defaults
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+  tasks:
+    - name: Create the policy
+      cisco.sccfm.create_cdfmc_access_policy:
+        domain_uid: "{{ cdfmc_domain_uid }}"
+        name: "{{ item.name }}-AC"
+        payload: "{{ item.access_control_policy_payload }}"
 """
 
 RETURN = r"""
@@ -99,6 +96,27 @@ changed:
   type: bool
 """
 
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+from ..module_utils.dependencies import record_import_error
+
+try:
+    from scc_firewall_manager_sdk import ApiException
+
+    from cisco_sccfm_core.errors import SccApiError
+    from cisco_sccfm_core.services.inventory.cdfmc_access_policy_service import (
+        CdfmcAccessPolicyService,
+    )
+except ImportError as exc:
+    record_import_error(exc)
+    ApiException = RuntimeError
+    NotFoundError = LookupError
+    FtdConfigureManagerError = ValueError
+
+from ..module_utils.config import base_argument_spec, create_config
+
 
 def build_argument_spec() -> dict[str, dict[str, Any]]:
     return {
@@ -118,18 +136,23 @@ def run_module() -> None:
     config = create_config(module)
     domain_uid: str = module.params["domain_uid"]
     name: str = module.params["name"]
-    payload: dict = module.params["payload"] or {}
+    payload: dict[str, Any] = module.params["payload"] or {}
 
     try:
         service = CdfmcAccessPolicyService(config=config)
-        existing_page = service.get_access_policies(domain_uid, limit=200)
-        existing = next((p for p in existing_page.items if p.name == name), None)
+        existing = service.find_access_policy_by_name(domain_uid, name)
 
         if existing is not None:
             module.exit_json(
                 changed=False,
                 msg=f"Access control policy '{name}' already exists",
                 access_policy={"uid": existing.uid, "name": existing.name},
+            )
+            return
+
+        if not payload.get("defaultAction"):
+            module.fail_json(
+                msg="payload.defaultAction is required when creating a new access " "control policy"
             )
             return
 

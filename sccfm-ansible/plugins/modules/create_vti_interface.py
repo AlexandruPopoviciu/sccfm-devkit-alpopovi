@@ -4,19 +4,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from ansible.module_utils.basic import AnsibleModule
-from scc_firewall_manager_sdk import ApiException
-
-from cisco_sccfm_core.errors import SccApiError
-from cisco_sccfm_core.services.inventory.ftd_virtual_tunnel_interface_service import (
-    FtdVirtualTunnelInterfaceService,
-    Ipv4Config,
-)
-
-from ..module_utils.config import base_argument_spec, create_config
-
 DOCUMENTATION = r"""
 ---
 module: create_vti_interface
@@ -65,12 +52,12 @@ options:
     type: str
   tunnel_type:
     description: >-
-      C(STATIC) assigns a fixed address via C(ip_address)/C(netmask).
-      C(DYNAMIC) is not yet supported by this module (no borrowed-IP support).
+      C(STATIC) assigns a fixed address via C(ip_address)/C(netmask). This is the only
+      tunnel type currently supported by this module (no borrowed-IP/DYNAMIC support).
     required: false
     type: str
     default: STATIC
-    choices: [STATIC, DYNAMIC]
+    choices: [STATIC]
   ipsec_mode:
     description: Address family carried over the tunnel.
     required: false
@@ -96,21 +83,17 @@ options:
     description: UID of the security zone to assign to the VTI.
     required: false
     type: str
-  region:
-    description: SCCFM region (int, us, eu, apj, au, uae, in, or ci).
+  profile:
+    description: Named SCCFM profile configured by C(sccfm-cli configure).
     required: false
     type: str
-    env:
-      - name: SCCFM_REGION
-  api_token:
-    description: API token for SCCFM.
+    default: default
+  config_path:
+    description: Optional path to the canonical SCCFM profile configuration file.
     required: false
-    type: str
-    no_log: true
-    env:
-      - name: SCCFM_API_TOKEN
+    type: path
 author:
-  - Cisco SCCFM Team
+  - Cisco SCCFM Team (@CiscoDevNet)
 """
 
 EXAMPLES = r"""
@@ -125,8 +108,25 @@ EXAMPLES = r"""
     ip_address: "169.254.100.1"
     netmask: "255.255.255.252"
     security_zone_uid: "{{ vti_zone_result.security_zone.id }}"
-    region: "{{ sccfm_region }}"
-    api_token: "{{ sccfm_api_token }}"
+    profile: default
+
+- name: Create a VTI using shared authentication defaults
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+  tasks:
+    - name: Create the VTI
+      cisco.sccfm.create_vti_interface:
+        domain_uid: "{{ cdfmc_domain_uid }}"
+        device_name: "vftd-a"
+        tunnel_id: 5
+        tunnel_source_interface_id: "{{ outside_interface_uid }}"
+        tunnel_source_interface_name: "GigabitEthernet0/1"
+        ifname: "tunnel-5"
+        ip_address: "169.254.100.1"
+        netmask: "255.255.255.252"
 """
 
 RETURN = r"""
@@ -156,6 +156,26 @@ changed:
   type: bool
 """
 
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+from ..module_utils.dependencies import record_import_error
+
+try:
+    from scc_firewall_manager_sdk import ApiException
+
+    from cisco_sccfm_core.errors import SccApiError
+    from cisco_sccfm_core.services.inventory.ftd_virtual_tunnel_interface_service import (
+        FtdVirtualTunnelInterfaceService,
+        Ipv4Config,
+    )
+except ImportError as exc:
+    record_import_error(exc)
+    ApiException = RuntimeError
+
+from ..module_utils.config import base_argument_spec, create_config
+
 
 def build_argument_spec() -> dict[str, dict[str, Any]]:
     return {
@@ -169,7 +189,7 @@ def build_argument_spec() -> dict[str, dict[str, Any]]:
             "type": "str",
             "required": False,
             "default": "STATIC",
-            "choices": ["STATIC", "DYNAMIC"],
+            "choices": ["STATIC"],
         },
         "ipsec_mode": {
             "type": "str",
@@ -201,16 +221,41 @@ def run_module() -> None:
     ip_address: str | None = params.get("ip_address")
     netmask: str | None = params.get("netmask")
 
-    if module.check_mode:
-        module.exit_json(
-            changed=True,
-            msg=f"Would create VTI tunnel_id={tunnel_id} on '{device_name}'",
-            virtual_tunnel_interface={},
+    if params["ipsec_mode"] == "ipv4" and not (ip_address and netmask):
+        module.fail_json(
+            msg="ip_address and netmask are required when ipsec_mode=ipv4 "
+            "(STATIC is the only supported tunnel_type)"
         )
+        return
 
     try:
         service = FtdVirtualTunnelInterfaceService(config=config)
-        device_id = service.get_fmc_device_id(domain_uid, device_name)
+        device_id = service.get_fmc_device_id(domain_uid=domain_uid, device_name=device_name)
+        existing = service.find_vti_by_tunnel_id(
+            domain_uid=domain_uid, device_id=device_id, tunnel_id=tunnel_id
+        )
+
+        if existing is not None:
+            module.exit_json(
+                changed=False,
+                msg=f"VTI with tunnel_id={tunnel_id} already exists on '{device_name}'",
+                virtual_tunnel_interface={
+                    "id": existing.id,
+                    "name": existing.name,
+                    "ifname": existing.ifname,
+                    "tunnel_id": existing.tunnel_id,
+                    "enabled": existing.enabled,
+                },
+            )
+            return
+
+        if module.check_mode:
+            module.exit_json(
+                changed=True,
+                msg=f"Would create VTI tunnel_id={tunnel_id} on '{device_name}'",
+                virtual_tunnel_interface={},
+            )
+            return
 
         ipv4 = Ipv4Config(address=ip_address, netmask=netmask) if ip_address else None
 

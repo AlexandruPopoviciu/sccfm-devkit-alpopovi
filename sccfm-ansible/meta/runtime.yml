@@ -7,12 +7,18 @@ action_groups:
     - add_network_group_members
     - add_object_override
     - apply_object_override_as_default
+    - assign_cdfmc_platform_settings_policy
     - change_asa_boot_image
     - change_asa_local_password
     - clear_asa_shun
+    - clone_cdfmc_access_policy
+    - configure_ftd_interface
     - configure_ftd_ravpn
     - create_access_rule
+    - create_cdfmc_access_policy
     - create_network_group
+    - create_security_zone
+    - create_vti_interface
     - delete_access_rule
     - deploy_cdfmc_ftd
     - create_network_object

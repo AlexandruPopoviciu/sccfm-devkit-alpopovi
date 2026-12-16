@@ -4,18 +4,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from ansible.module_utils.basic import AnsibleModule
-from scc_firewall_manager_sdk import ApiException
-
-from cisco_sccfm_core.errors import SccApiError
-from cisco_sccfm_core.services.inventory.cdfmc_platform_settings_policy_service import (
-    CdfmcPlatformSettingsPolicyService,
-)
-
-from ..module_utils.config import base_argument_spec, create_config
-
 DOCUMENTATION = r"""
 ---
 module: assign_cdfmc_platform_settings_policy
@@ -25,6 +13,13 @@ description:
     name in cloud-delivered FMC, then assign the policy to that device.
   - Idempotent - if the device is already a target of the policy's assignment,
     no write is made (C(changed=false)).
+  - >-
+    cdFMC has no conditional-update mechanism for policy assignments (no ETag or
+    version check on the PUT), so running this module concurrently against the
+    same policy from multiple devices/plays can race and lose an update - one
+    assignment's read-modify-write can overwrite another's targets list. Use
+    C(throttle: 1) or C(run_once) with a loop over devices when assigning the
+    same policy to multiple devices in one play.
   - >-
     WARNING: this module has not yet been exercised against a live cdFMC
     tenant. It mirrors FMC's documented "Policy Assignments" REST contract
@@ -46,21 +41,17 @@ options:
     description: Name of the FTD device as registered in cdFMC.
     required: true
     type: str
-  region:
-    description: SCCFM region (int, us, eu, apj, au, uae, in, or ci).
+  profile:
+    description: Named SCCFM profile configured by C(sccfm-cli configure).
     required: false
     type: str
-    env:
-      - name: SCCFM_REGION
-  api_token:
-    description: API token for SCCFM.
+    default: default
+  config_path:
+    description: Optional path to the canonical SCCFM profile configuration file.
     required: false
-    type: str
-    no_log: true
-    env:
-      - name: SCCFM_API_TOKEN
+    type: path
 author:
-  - Cisco SCCFM Team
+  - Cisco SCCFM Team (@CiscoDevNet)
 """
 
 EXAMPLES = r"""
@@ -69,8 +60,29 @@ EXAMPLES = r"""
     domain_uid: "{{ cdfmc_domain_uid }}"
     policy_name: "Lab Platform Settings"
     device_name: "vftd-a"
-    region: "{{ sccfm_region }}"
-    api_token: "{{ sccfm_api_token }}"
+    profile: default
+
+- name: Assign the same policy to several devices without racing on the shared assignment
+  cisco.sccfm.assign_cdfmc_platform_settings_policy:
+    domain_uid: "{{ cdfmc_domain_uid }}"
+    policy_name: "Lab Platform Settings"
+    device_name: "{{ item }}"
+    profile: default
+  loop: "{{ device_names }}"
+  throttle: 1
+
+- name: Assign platform settings policy using shared authentication defaults
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+  tasks:
+    - name: Assign the policy
+      cisco.sccfm.assign_cdfmc_platform_settings_policy:
+        domain_uid: "{{ cdfmc_domain_uid }}"
+        policy_name: "Lab Platform Settings"
+        device_name: "vftd-a"
 """
 
 RETURN = r"""
@@ -100,6 +112,25 @@ assignment:
       type: bool
 """
 
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+from ..module_utils.dependencies import record_import_error
+
+try:
+    from scc_firewall_manager_sdk import ApiException
+
+    from cisco_sccfm_core.errors import SccApiError
+    from cisco_sccfm_core.services.inventory.cdfmc_platform_settings_policy_service import (
+        CdfmcPlatformSettingsPolicyService,
+    )
+except ImportError as exc:
+    record_import_error(exc)
+    ApiException = RuntimeError
+
+from ..module_utils.config import base_argument_spec, create_config
+
 
 def build_argument_spec() -> dict[str, dict[str, Any]]:
     return {
@@ -125,8 +156,40 @@ def run_module() -> None:
 
     try:
         service = CdfmcPlatformSettingsPolicyService(config=config)
-        policy_uid = service.get_policy_uid_by_name(domain_uid, policy_name)
-        device_id = service.get_fmc_device_id(domain_uid, device_name)
+        policy = service.find_platform_settings_policy_by_name(
+            domain_uid=domain_uid, name=policy_name
+        )
+        if policy is None:
+            raise ValueError(
+                f"Platform settings policy '{policy_name}' not found in cdFMC domain "
+                f"'{domain_uid}'."
+            )
+        device_id = service.get_fmc_device_id(domain_uid=domain_uid, device_name=device_name)
+
+        existing_assignment = service.find_assignment_for_policy(domain_uid, policy.uid)
+        existing_target_ids = (
+            {t.get("id") for t in existing_assignment.get("targets", [])}
+            if existing_assignment is not None
+            else set()
+        )
+
+        if device_id in existing_target_ids:
+            module.exit_json(
+                changed=False,
+                msg=(
+                    f"Device '{device_name}' is already a target of platform "
+                    f"settings policy '{policy_name}'"
+                ),
+                assignment={
+                    "assignment_id": str(existing_assignment["id"]),
+                    "policy_uid": policy.uid,
+                    "policy_name": policy_name,
+                    "device_id": device_id,
+                    "target_ids": sorted(str(i) for i in existing_target_ids if i),
+                    "already_assigned": True,
+                },
+            )
+            return
 
         if module.check_mode:
             module.exit_json(
@@ -140,7 +203,7 @@ def run_module() -> None:
             return
 
         result = service.assign_policy_to_device(
-            domain_uid, policy_uid, policy_name, device_id
+            domain_uid, policy.uid, policy_name, device_id, policy_type=policy.type
         )
         module.exit_json(
             changed=not result.already_assigned,

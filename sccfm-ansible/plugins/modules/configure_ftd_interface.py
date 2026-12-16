@@ -4,19 +4,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from ansible.module_utils.basic import AnsibleModule
-from scc_firewall_manager_sdk import ApiException
-
-from cisco_sccfm_core.errors import SccApiError
-from cisco_sccfm_core.services.inventory.ftd_physical_interface_service import (
-    FtdPhysicalInterfaceService,
-    Ipv4Config,
-)
-
-from ..module_utils.config import base_argument_spec, create_config
-
 DOCUMENTATION = r"""
 ---
 module: configure_ftd_interface
@@ -65,26 +52,24 @@ options:
     description: >-
       Interface mode (e.g. C(NONE) for a standard routed interface,
       C(PASSIVE), C(INLINE), C(ERSPAN), C(TAP)). cdFMC requires this on
-      every write; it is not reliably inherited from the interface's
-      current configuration.
+      every write. If omitted, the interface's own current mode is
+      preserved (falling back to C(NONE) only for an interface that has
+      never had a mode set) - it is NOT reset to C(NONE) by default, so
+      callers don't need to pass C(mode) just to avoid accidentally
+      clearing PASSIVE/INLINE/ERSPAN/TAP configuration on repeat runs.
     required: false
     type: str
-    default: NONE
-  region:
-    description: SCCFM region (int, us, eu, apj, au, uae, in, or ci).
+  profile:
+    description: Named SCCFM profile configured by C(sccfm-cli configure).
     required: false
     type: str
-    env:
-      - name: SCCFM_REGION
-  api_token:
-    description: API token for SCCFM.
+    default: default
+  config_path:
+    description: Optional path to the canonical SCCFM profile configuration file.
     required: false
-    type: str
-    no_log: true
-    env:
-      - name: SCCFM_API_TOKEN
+    type: path
 author:
-  - Cisco SCCFM Team
+  - Cisco SCCFM Team (@CiscoDevNet)
 """
 
 EXAMPLES = r"""
@@ -97,8 +82,23 @@ EXAMPLES = r"""
     ip_address: "11.11.11.10"
     netmask: "255.255.255.0"
     enabled: true
-    region: "{{ sccfm_region }}"
-    api_token: "{{ sccfm_api_token }}"
+    profile: default
+
+- name: Configure inside interface using shared authentication defaults
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+  tasks:
+    - name: Configure the interface
+      cisco.sccfm.configure_ftd_interface:
+        domain_uid: "{{ cdfmc_domain_uid }}"
+        device_name: "vftd-a"
+        interface_name: "GigabitEthernet0/1"
+        nameif: "inside"
+        ip_address: "11.11.11.10"
+        netmask: "255.255.255.0"
 """
 
 RETURN = r"""
@@ -121,6 +121,26 @@ interface:
       type: bool
 """
 
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+from ..module_utils.dependencies import record_import_error
+
+try:
+    from scc_firewall_manager_sdk import ApiException
+
+    from cisco_sccfm_core.errors import SccApiError
+    from cisco_sccfm_core.services.inventory.ftd_physical_interface_service import (
+        FtdPhysicalInterfaceService,
+        Ipv4Config,
+    )
+except ImportError as exc:
+    record_import_error(exc)
+    ApiException = RuntimeError
+
+from ..module_utils.config import base_argument_spec, create_config
+
 
 def build_argument_spec() -> dict[str, dict[str, Any]]:
     return {
@@ -132,7 +152,12 @@ def build_argument_spec() -> dict[str, dict[str, Any]]:
         "netmask": {"type": "str", "required": False},
         "enabled": {"type": "bool", "required": False, "default": True},
         "security_zone_uid": {"type": "str", "required": False},
-        "mode": {"type": "str", "required": False, "default": "NONE"},
+        # No default here (and crucially no "NONE" default) - the service
+        # preserves the interface's own current mode when this is omitted.
+        # A concrete default would be passed to the service on every run,
+        # permanently defeating that fallback (see diff_interface/
+        # configure_interface in ftd_physical_interface_service.py).
+        "mode": {"type": "str", "required": False},
         **base_argument_spec(),
     }
 
@@ -155,22 +180,42 @@ def run_module() -> None:
     netmask: str | None = params.get("netmask")
     enabled: bool = params["enabled"]
     security_zone_uid: str | None = params.get("security_zone_uid")
-    mode: str = params["mode"]
-
-    if module.check_mode:
-        module.exit_json(
-            changed=True,
-            msg=f"Would configure interface '{interface_name}' on '{device_name}'",
-            interface={},
-        )
+    mode: str | None = params.get("mode")
 
     try:
         service = FtdPhysicalInterfaceService(config=config)
-        device_id = service.get_fmc_device_id(domain_uid, device_name)
+        device_id = service.get_fmc_device_id(domain_uid=domain_uid, device_name=device_name)
 
         ipv4 = Ipv4Config(address=ip_address, netmask=netmask) if ip_address else None
 
-        result = service.configure_interface(
+        if module.check_mode:
+            needs_update, current = service.diff_interface(
+                domain_uid,
+                device_id,
+                interface_name,
+                nameif=nameif,
+                ipv4=ipv4,
+                enabled=enabled,
+                security_zone_uid=security_zone_uid,
+                mode=mode,
+            )
+            module.exit_json(
+                changed=needs_update,
+                msg=(
+                    f"Would configure interface '{interface_name}' on '{device_name}'"
+                    if needs_update
+                    else f"Interface '{interface_name}' on '{device_name}' already matches"
+                ),
+                interface={
+                    "id": current.id,
+                    "name": current.name,
+                    "ifname": current.ifname,
+                    "enabled": current.enabled,
+                },
+            )
+            return
+
+        changed, result = service.configure_interface(
             domain_uid,
             device_id,
             interface_name,
@@ -181,9 +226,18 @@ def run_module() -> None:
             mode=mode,
         )
         module.exit_json(
-            changed=True,
-            msg=f"Successfully configured interface '{interface_name}' on '{device_name}'",
-            interface={"id": result.id, "name": result.name, "ifname": result.ifname, "enabled": result.enabled},
+            changed=changed,
+            msg=(
+                f"Successfully configured interface '{interface_name}' on '{device_name}'"
+                if changed
+                else f"Interface '{interface_name}' on '{device_name}' already matches"
+            ),
+            interface={
+                "id": result.id,
+                "name": result.name,
+                "ifname": result.ifname,
+                "enabled": result.enabled,
+            },
         )
     except ApiException as e:
         module.fail_json(**SccApiError.from_exception(e).to_dict())

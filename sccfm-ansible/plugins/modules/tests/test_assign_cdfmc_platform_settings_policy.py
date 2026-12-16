@@ -37,9 +37,16 @@ def mock_module_instance(base_module_params: dict[str, Any]) -> MagicMock:
     return mock_module
 
 
+def _mock_policy(uid: str, name: str, type_: str = "FTDPlatformSettingsPolicy") -> MagicMock:
+    policy = MagicMock()
+    policy.uid = uid
+    policy.name = name
+    policy.type = type_
+    return policy
+
+
 @patch(
-    "plugins.modules.assign_cdfmc_platform_settings_policy."
-    "CdfmcPlatformSettingsPolicyService"
+    "plugins.modules.assign_cdfmc_platform_settings_policy." "CdfmcPlatformSettingsPolicyService"
 )
 @patch("plugins.modules.assign_cdfmc_platform_settings_policy.AnsibleModule")
 def test_assigns_policy_to_device(
@@ -50,8 +57,11 @@ def test_assigns_policy_to_device(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
-    mock_service.get_policy_uid_by_name.return_value = "policy-1"
+    mock_service.find_platform_settings_policy_by_name.return_value = _mock_policy(
+        "policy-1", "Lab Platform Settings"
+    )
     mock_service.get_fmc_device_id.return_value = "device-1"
+    mock_service.find_assignment_for_policy.return_value = None
 
     result = MagicMock()
     result.assignment_id = "assignment-1"
@@ -66,12 +76,19 @@ def test_assigns_policy_to_device(
     with pytest.raises(SystemExit):
         module_under_test.run_module()
 
-    mock_service.get_policy_uid_by_name.assert_called_once_with(
-        "domain-1", "Lab Platform Settings"
+    mock_service.find_platform_settings_policy_by_name.assert_called_once_with(
+        domain_uid="domain-1", name="Lab Platform Settings"
     )
-    mock_service.get_fmc_device_id.assert_called_once_with("domain-1", "vftd-a")
+    mock_service.get_fmc_device_id.assert_called_once_with(
+        domain_uid="domain-1", device_name="vftd-a"
+    )
+    mock_service.find_assignment_for_policy.assert_called_once_with("domain-1", "policy-1")
     mock_service.assign_policy_to_device.assert_called_once_with(
-        "domain-1", "policy-1", "Lab Platform Settings", "device-1"
+        "domain-1",
+        "policy-1",
+        "Lab Platform Settings",
+        "device-1",
+        policy_type="FTDPlatformSettingsPolicy",
     )
 
     call_kwargs = mock_module_instance.exit_json.call_args[1]
@@ -81,8 +98,7 @@ def test_assigns_policy_to_device(
 
 
 @patch(
-    "plugins.modules.assign_cdfmc_platform_settings_policy."
-    "CdfmcPlatformSettingsPolicyService"
+    "plugins.modules.assign_cdfmc_platform_settings_policy." "CdfmcPlatformSettingsPolicyService"
 )
 @patch("plugins.modules.assign_cdfmc_platform_settings_policy.AnsibleModule")
 def test_is_idempotent_when_already_assigned(
@@ -93,30 +109,28 @@ def test_is_idempotent_when_already_assigned(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
-    mock_service.get_policy_uid_by_name.return_value = "policy-1"
+    mock_service.find_platform_settings_policy_by_name.return_value = _mock_policy(
+        "policy-1", "Lab Platform Settings"
+    )
     mock_service.get_fmc_device_id.return_value = "device-1"
-
-    result = MagicMock()
-    result.assignment_id = "assignment-1"
-    result.policy_uid = "policy-1"
-    result.policy_name = "Lab Platform Settings"
-    result.device_id = "device-1"
-    result.target_ids = ["device-1"]
-    result.already_assigned = True
-    mock_service.assign_policy_to_device.return_value = result
+    mock_service.find_assignment_for_policy.return_value = {
+        "id": "assignment-1",
+        "targets": [{"id": "device-1"}],
+    }
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):
         module_under_test.run_module()
 
+    mock_service.assign_policy_to_device.assert_not_called()
     call_kwargs = mock_module_instance.exit_json.call_args[1]
     assert call_kwargs["changed"] is False
     assert call_kwargs["assignment"]["already_assigned"] is True
+    assert call_kwargs["assignment"]["assignment_id"] == "assignment-1"
 
 
 @patch(
-    "plugins.modules.assign_cdfmc_platform_settings_policy."
-    "CdfmcPlatformSettingsPolicyService"
+    "plugins.modules.assign_cdfmc_platform_settings_policy." "CdfmcPlatformSettingsPolicyService"
 )
 @patch("plugins.modules.assign_cdfmc_platform_settings_policy.AnsibleModule")
 def test_check_mode_does_not_assign(
@@ -128,8 +142,11 @@ def test_check_mode_does_not_assign(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
-    mock_service.get_policy_uid_by_name.return_value = "policy-1"
+    mock_service.find_platform_settings_policy_by_name.return_value = _mock_policy(
+        "policy-1", "Lab Platform Settings"
+    )
     mock_service.get_fmc_device_id.return_value = "device-1"
+    mock_service.find_assignment_for_policy.return_value = None
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):
@@ -141,8 +158,38 @@ def test_check_mode_does_not_assign(
 
 
 @patch(
-    "plugins.modules.assign_cdfmc_platform_settings_policy."
-    "CdfmcPlatformSettingsPolicyService"
+    "plugins.modules.assign_cdfmc_platform_settings_policy." "CdfmcPlatformSettingsPolicyService"
+)
+@patch("plugins.modules.assign_cdfmc_platform_settings_policy.AnsibleModule")
+def test_check_mode_reports_no_change_when_already_assigned(
+    mock_ansible_module_class: MagicMock,
+    mock_service_class: MagicMock,
+    mock_module_instance: MagicMock,
+) -> None:
+    mock_module_instance.check_mode = True
+    mock_ansible_module_class.return_value = mock_module_instance
+
+    mock_service = MagicMock()
+    mock_service.find_platform_settings_policy_by_name.return_value = _mock_policy(
+        "policy-1", "Lab Platform Settings"
+    )
+    mock_service.get_fmc_device_id.return_value = "device-1"
+    mock_service.find_assignment_for_policy.return_value = {
+        "id": "assignment-1",
+        "targets": [{"id": "device-1"}],
+    }
+    mock_service_class.return_value = mock_service
+
+    with pytest.raises(SystemExit):
+        module_under_test.run_module()
+
+    mock_service.assign_policy_to_device.assert_not_called()
+    call_kwargs = mock_module_instance.exit_json.call_args[1]
+    assert call_kwargs["changed"] is False
+
+
+@patch(
+    "plugins.modules.assign_cdfmc_platform_settings_policy." "CdfmcPlatformSettingsPolicyService"
 )
 @patch("plugins.modules.assign_cdfmc_platform_settings_policy.AnsibleModule")
 def test_fails_cleanly_when_policy_name_not_found(
@@ -153,9 +200,7 @@ def test_fails_cleanly_when_policy_name_not_found(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
-    mock_service.get_policy_uid_by_name.side_effect = ValueError(
-        "Platform settings policy 'Lab Platform Settings' not found"
-    )
+    mock_service.find_platform_settings_policy_by_name.return_value = None
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):

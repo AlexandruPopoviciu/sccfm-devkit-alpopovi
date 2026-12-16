@@ -17,9 +17,9 @@ Usage: sccfm-cli configure [OPTIONS]
 Options:
     --config-path PATH            Path to the configuration file (defaults to
                                   ~/.sccfm-cli/config.json).
-    --region [int|us|eu|apj|au|uae|in|ci|aus]
+    --region [int|us|eu|apj|au|uae|in|ci|scale|aus]
                                   SCCFM region (int, us, eu, apj, au, uae, in,
-                                  ci)  [required]
+                                  ci, scale)  [required]
     --api-token TEXT              API token for the chosen region. Passing it
                                   directly is supported for compatibility but
                                   may expose it in process listings and shell

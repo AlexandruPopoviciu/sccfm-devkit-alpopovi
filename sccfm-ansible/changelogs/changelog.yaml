@@ -2,6 +2,29 @@
 ancestor: null
 # sccfm-release-retarget-seed: 0.39.0
 releases:
+  0.46.0:
+    changes:
+      minor_changes:
+        - Added cisco.sccfm.create_security_zone and cisco.sccfm.configure_ftd_interface
+          for configuring FTD physical interfaces and security zones on cloud-delivered
+          FMC.
+        - Added cisco.sccfm.create_vti_interface for creating route-based VPN virtual
+          tunnel interfaces on cdFMC-managed FTDs.
+        - Added cisco.sccfm.create_cdfmc_access_policy and cisco.sccfm.clone_cdfmc_access_policy
+          for creating and cloning FMC access control policies on cdFMC.
+        - Added cisco.sccfm.assign_cdfmc_platform_settings_policy for assigning an
+          existing FTD platform settings policy to a device on cdFMC.
+        - cisco.sccfm.register_cdfmc_ftd now also waits for the device to report an
+          ONLINE connectivity state (up to 30 minutes) before returning.
+    fragments: []
+    release_date: '2026-12-16'
+  0.45.1:
+    changes:
+      bugfixes:
+        - Fixed CI setup failing with pipx 1.20 and later by installing pipx into a
+          private job directory instead of the runner's shared pipx home.
+    fragments: []
+    release_date: '2026-12-14'
   0.45.0:
     changes:
       minor_changes:

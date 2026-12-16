@@ -42,11 +42,19 @@ from cisco_sccfm_core.services.inventory.ftd_configure_manager_service import (
 )
 from cisco_sccfm_core.services.inventory.ftd_deploy_service import FtdDeployService
 from cisco_sccfm_core.services.inventory.ftd_onboard_service import FtdOnboardService
+from cisco_sccfm_core.services.inventory.ftd_physical_interface_service import (
+    FtdPhysicalInterface,
+    FtdPhysicalInterfaceService,
+)
 from cisco_sccfm_core.services.inventory.ftd_ravpn_service import (
     FtdRaVpnNotFoundError,
     FtdRaVpnService,
 )
 from cisco_sccfm_core.services.inventory.ftd_register_service import FtdRegisterService
+from cisco_sccfm_core.services.inventory.ftd_security_zone_service import (
+    FtdSecurityZoneService,
+    SecurityZone,
+)
 from cisco_sccfm_core.services.inventory.ftd_upgrade_service import FtdUpgradeService
 from cisco_sccfm_core.services.inventory.ftd_upgrade_version_service import (
     FtdUpgradeVersionService,
@@ -81,13 +89,17 @@ __all__ = [
     "parse_jump_host",
     "FtdDeployService",
     "FtdOnboardService",
+    "FtdPhysicalInterface",
+    "FtdPhysicalInterfaceService",
     "FtdRaVpnNotFoundError",
     "FtdRaVpnService",
     "FtdRegisterService",
+    "FtdSecurityZoneService",
     "FtdZtpOnboardService",
     "FtdUpgradeService",
     "FtdUpgradeVersionService",
     "InventoryService",
+    "SecurityZone",
     "ShunEntrySpec",
     "get_asdm_compatibility_info",
     "is_version_downgrade",

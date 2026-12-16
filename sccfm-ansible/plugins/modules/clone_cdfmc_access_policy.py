@@ -4,22 +4,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from ansible.module_utils.basic import AnsibleModule
-from scc_firewall_manager_sdk import ApiException
-
-from cisco_sccfm_core.constants import (
-    DEFAULT_POLLING_INTERVAL_SEC,
-    DEFAULT_TRANSACTION_TIMEOUT_SEC,
-)
-from cisco_sccfm_core.errors import SccApiError
-from cisco_sccfm_core.services.inventory.cdfmc_access_policy_service import (
-    CdfmcAccessPolicyService,
-)
-
-from ..module_utils.config import base_argument_spec, create_config
-
 DOCUMENTATION = r"""
 ---
 module: clone_cdfmc_access_policy
@@ -58,19 +42,15 @@ options:
     description: Maximum seconds to wait for the clone job to complete.
     required: false
     type: int
-  region:
-    description: SCCFM region (int, us, eu, apj, au, uae, in, or ci).
+  profile:
+    description: Named SCCFM profile configured by C(sccfm-cli configure).
     required: false
     type: str
-    env:
-      - name: SCCFM_REGION
-  api_token:
-    description: API token for SCCFM.
+    default: default
+  config_path:
+    description: Optional path to the canonical SCCFM profile configuration file.
     required: false
-    type: str
-    no_log: true
-    env:
-      - name: SCCFM_API_TOKEN
+    type: path
 author:
   - Cisco SCCFM Team (@CiscoDevNet)
 """
@@ -81,8 +61,7 @@ EXAMPLES = r"""
     domain_uid: "{{ cdfmc_domain_uid }}"
     source_policy_id: "{{ source_policy_uid }}"
     clone_name: "{{ item.name }}-AC-BPR-2-4-5"
-    region: "{{ sccfm_region }}"
-    api_token: "{{ sccfm_api_token }}"
+    profile: default
   register: ac_policy_result
 
 - name: Use the cloned policy's uid when onboarding the device
@@ -91,6 +70,19 @@ EXAMPLES = r"""
     fmc_access_policy_uid: "{{ ac_policy_result.access_policy.uid }}"
     licenses: ["BASE"]
     profile: default
+
+- name: Clone a reference policy using shared authentication defaults
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+  tasks:
+    - name: Clone the policy
+      cisco.sccfm.clone_cdfmc_access_policy:
+        domain_uid: "{{ cdfmc_domain_uid }}"
+        source_policy_id: "{{ source_policy_uid }}"
+        clone_name: "{{ item.name }}-AC-BPR-2-4-5"
 """
 
 RETURN = r"""
@@ -110,6 +102,31 @@ changed:
   returned: always
   type: bool
 """
+
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+from ..module_utils.dependencies import record_import_error
+
+try:
+    from scc_firewall_manager_sdk import ApiException
+
+    from cisco_sccfm_core.constants import (
+        DEFAULT_POLLING_INTERVAL_SEC,
+        DEFAULT_TRANSACTION_TIMEOUT_SEC,
+    )
+    from cisco_sccfm_core.errors import SccApiError
+    from cisco_sccfm_core.services.inventory.cdfmc_access_policy_service import (
+        CdfmcAccessPolicyService,
+    )
+except ImportError as exc:
+    record_import_error(exc)
+    ApiException = RuntimeError
+    NotFoundError = LookupError
+    FtdConfigureManagerError = ValueError
+
+from ..module_utils.config import base_argument_spec, create_config
 
 
 def build_argument_spec() -> dict[str, dict[str, Any]]:
@@ -138,8 +155,7 @@ def run_module() -> None:
 
     try:
         service = CdfmcAccessPolicyService(config=config)
-        existing_page = service.get_access_policies(domain_uid, limit=200)
-        existing = next((p for p in existing_page.items if p.name == clone_name), None)
+        existing = service.find_access_policy_by_name(domain_uid, clone_name)
 
         if existing is not None:
             module.exit_json(

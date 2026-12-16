@@ -1,3 +1,13 @@
+## v0.45.0 (2026-12-04)
+
+### Feat
+
+- **lh-141907**: support scale environment
+
+### Fix
+
+- failing checks
+
 ## v0.44.2 (2026-11-17)
 
 ### Fix

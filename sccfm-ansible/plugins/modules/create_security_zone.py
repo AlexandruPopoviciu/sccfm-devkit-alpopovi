@@ -4,18 +4,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from ansible.module_utils.basic import AnsibleModule
-from scc_firewall_manager_sdk import ApiException
-
-from cisco_sccfm_core.errors import SccApiError
-from cisco_sccfm_core.services.inventory.ftd_security_zone_service import (
-    FtdSecurityZoneService,
-)
-
-from ..module_utils.config import base_argument_spec, create_config
-
 DOCUMENTATION = r"""
 ---
 module: create_security_zone
@@ -39,21 +27,17 @@ options:
     type: str
     default: ROUTED
     choices: [ROUTED, INLINE, PASSIVE, TAP, ERSPAN]
-  region:
-    description: SCCFM region (int, us, eu, apj, au, uae, in, or ci).
+  profile:
+    description: Named SCCFM profile configured by C(sccfm-cli configure).
     required: false
     type: str
-    env:
-      - name: SCCFM_REGION
-  api_token:
-    description: API token for SCCFM.
+    default: default
+  config_path:
+    description: Optional path to the canonical SCCFM profile configuration file.
     required: false
-    type: str
-    no_log: true
-    env:
-      - name: SCCFM_API_TOKEN
+    type: path
 author:
-  - Cisco SCCFM Team
+  - Cisco SCCFM Team (@CiscoDevNet)
 """
 
 EXAMPLES = r"""
@@ -62,8 +46,7 @@ EXAMPLES = r"""
     domain_uid: "{{ cdfmc_domain_uid }}"
     name: "inside-zone"
     interface_mode: ROUTED
-    region: "{{ sccfm_region }}"
-    api_token: "{{ sccfm_api_token }}"
+    profile: default
   register: inside_zone_result
 
 - name: Use the zone UID when configuring an interface
@@ -75,6 +58,19 @@ EXAMPLES = r"""
     ip_address: "11.11.11.10"
     netmask: "255.255.255.0"
     security_zone_uid: "{{ inside_zone_result.security_zone.id }}"
+
+- name: Create security zone using shared authentication defaults
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+  tasks:
+    - name: Create the zone
+      cisco.sccfm.create_security_zone:
+        domain_uid: "{{ cdfmc_domain_uid }}"
+        name: "inside-zone"
+        interface_mode: ROUTED
 """
 
 RETURN = r"""
@@ -97,6 +93,25 @@ changed:
   returned: always
   type: bool
 """
+
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+from ..module_utils.dependencies import record_import_error
+
+try:
+    from scc_firewall_manager_sdk import ApiException
+
+    from cisco_sccfm_core.errors import SccApiError
+    from cisco_sccfm_core.services.inventory.ftd_security_zone_service import (
+        FtdSecurityZoneService,
+    )
+except ImportError as exc:
+    record_import_error(exc)
+    ApiException = RuntimeError
+
+from ..module_utils.config import base_argument_spec, create_config
 
 
 def build_argument_spec() -> dict[str, dict[str, Any]]:
@@ -126,26 +141,41 @@ def run_module() -> None:
 
     try:
         service = FtdSecurityZoneService(config=config)
-        existing = next(
-            (z for z in service.list_security_zones(domain_uid) if z.name == name),
-            None,
-        )
+        existing = service.find_security_zone_by_name(domain_uid, name)
 
         if existing is not None:
+            if existing.interface_mode != interface_mode:
+                module.fail_json(
+                    msg=(
+                        f"Security zone '{name}' already exists with interface_mode "
+                        f"'{existing.interface_mode}', which does not match the requested "
+                        f"'{interface_mode}'. This module does not change an existing "
+                        f"zone's interface_mode."
+                    )
+                )
+                return
             module.exit_json(
                 changed=False,
                 msg=f"Security zone '{name}' already exists",
-                security_zone={"id": existing.id, "name": existing.name, "interface_mode": existing.interface_mode},
+                security_zone={
+                    "id": existing.id,
+                    "name": existing.name,
+                    "interface_mode": existing.interface_mode,
+                },
             )
+            return
 
         if module.check_mode:
             module.exit_json(
                 changed=True,
                 msg=f"Would create security zone '{name}'",
-                security_zone={},
+                security_zone={"id": None, "name": name, "interface_mode": interface_mode},
             )
+            return
 
-        zone = service.create_security_zone(domain_uid, name, interface_mode)  # type: ignore[arg-type]
+        zone = service.create_security_zone(  # type: ignore[arg-type]
+            domain_uid, name, interface_mode
+        )
         module.exit_json(
             changed=True,
             msg=f"Successfully created security zone '{name}'",

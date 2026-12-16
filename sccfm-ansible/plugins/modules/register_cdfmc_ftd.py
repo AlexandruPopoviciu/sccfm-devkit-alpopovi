@@ -4,14 +4,6 @@
 
 from __future__ import annotations
 
-from ansible.module_utils.basic import AnsibleModule
-from scc_firewall_manager_sdk import ApiException, Device
-
-from cisco_sccfm_core import SccApiError
-from cisco_sccfm_core.services.inventory import FtdRegisterService
-
-from ..module_utils.config import Config, base_argument_spec, create_config
-
 DOCUMENTATION = r"""
 ---
 module: register_cdfmc_ftd
@@ -19,7 +11,9 @@ short_description: Complete registration of a cdFMC-managed FTD device to SCC Fi
 description:
   - Completes the registration of an FTD device with its cdFMC manager after the CLI key has
     been pasted on the device. Call this module after C(cisco.sccfm.configure_manager) succeeds.
-  - Returns a transaction and waits for it to reach DONE status.
+  - Waits for the registration transaction to reach DONE status, then polls the device's
+    connectivity state until it reports ONLINE (up to 30 minutes), raising an error if it
+    never comes online. Callers using C(async) or a CI timeout should account for this.
 options:
   ftd_uid:
     description:
@@ -34,28 +28,15 @@ options:
     default: false
   profile:
     description: Named SCCFM profile configured by C(sccfm-cli configure).
-  region:
-    description:
-      - The SCC Firewall Manager region.
     required: false
     type: str
     default: default
   config_path:
     description: Optional path to the canonical SCCFM profile configuration file.
-    env:
-      - name: SCCFM_REGION
-  api_token:
-    description:
-      - The SCC Firewall Manager API token.
     required: false
     type: path
-    type: str
-    no_log: true
-    env:
-      - name: SCCFM_API_TOKEN
 author:
   - Cisco SCCFM Team (@CiscoDevNet)
-  - Cisco SCCFM Team
 """
 
 EXAMPLES = r"""
@@ -69,11 +50,6 @@ EXAMPLES = r"""
     - name: Complete the FTD registration
       cisco.sccfm.register_cdfmc_ftd:
         ftd_uid: "{{ ftd_onboard_result.device.uid }}"
-- name: Register vFTD with cdFMC
-  cisco.sccfm.register_cdfmc_ftd:
-    ftd_uid: "{{ ftd_onboard_result.device.uid }}"
-    region: "{{ sccfm_region }}"
-    api_token: "{{ sccfm_api_token }}"
 """
 
 RETURN = r"""
