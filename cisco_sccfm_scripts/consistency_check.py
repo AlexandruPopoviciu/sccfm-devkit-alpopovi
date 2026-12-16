@@ -1336,6 +1336,21 @@ def _is_cli_command(file: Path) -> bool:
 
 # ── SDK API index (built once at import time if SDK is available) ─────────────
 
+# Keyword-only params every generated SDK method accepts in addition to its
+# real business params. Excluded both from the recorded "allowed" param set
+# below and from the call-site kwarg check in check_sdk_api_call_kwargs, so
+# passing one of these (e.g. _request_timeout, to bound a single HTTP call to
+# a caller's own deadline) is never flagged as an unknown kwarg.
+_GENERATED_SDK_KWARGS = frozenset(
+    {
+        "_request_timeout",
+        "_request_auth",
+        "_content_type",
+        "_headers",
+        "_host_index",
+    }
+)
+
 
 def _build_sdk_api_index() -> dict[str, dict[str, frozenset[str]]]:
     """Return {ApiClassName: {method_name: frozenset(param_names)}}.
@@ -1352,16 +1367,7 @@ def _build_sdk_api_index() -> dict[str, dict[str, frozenset[str]]]:
 
         import scc_firewall_manager_sdk.api as _sdk_api_pkg
 
-        _SKIP = frozenset(
-            {
-                "self",
-                "_request_timeout",
-                "_request_auth",
-                "_content_type",
-                "_headers",
-                "_host_index",
-            }
-        )
+        _SKIP = _GENERATED_SDK_KWARGS | {"self"}
         _SKIP_SUFFIX = ("_with_http_info",)
 
         api_dir = _Path(inspect.getfile(_sdk_api_pkg)).parent
@@ -1486,6 +1492,8 @@ def check_sdk_api_call_kwargs(file: Path) -> list[Issue]:
         for kw in node.keywords:
             if kw.arg is None:
                 continue  # **kwargs spread — skip
+            if kw.arg in _GENERATED_SDK_KWARGS:
+                continue  # boilerplate every generated SDK method accepts
             if kw.arg not in allowed:
                 issues.append(
                     Issue(

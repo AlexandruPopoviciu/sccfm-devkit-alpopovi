@@ -4,6 +4,23 @@ Cisco SCCFM Collection Release Notes
 
 .. contents:: Topics
 
+v0.46.0
+========
+
+Minor Changes
+-------------
+
+- Added cisco.sccfm.create_security_zone and cisco.sccfm.configure_ftd_interface for
+  configuring FTD physical interfaces and security zones on cloud-delivered FMC.
+- Added cisco.sccfm.create_vti_interface for creating route-based VPN virtual tunnel
+  interfaces on cdFMC-managed FTDs.
+- Added cisco.sccfm.create_cdfmc_access_policy and cisco.sccfm.clone_cdfmc_access_policy for
+  creating and cloning FMC access control policies on cdFMC.
+- Added cisco.sccfm.assign_cdfmc_platform_settings_policy for assigning an existing FTD
+  platform settings policy to a device on cdFMC.
+- cisco.sccfm.register_cdfmc_ftd now also waits for the device to report an ONLINE
+  connectivity state (up to 30 minutes) before returning.
+
 v0.45.1
 ========
 

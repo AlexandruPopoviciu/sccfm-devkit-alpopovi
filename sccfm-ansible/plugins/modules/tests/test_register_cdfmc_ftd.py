@@ -13,6 +13,12 @@ import yaml
 from plugins.modules import register_cdfmc_ftd  # noqa: E402
 from scc_firewall_manager_sdk import ConfigState, ConnectivityState, Device, EntityType
 
+from ._module_contract_smoke import assert_module_contract
+
+
+def test_module_contract() -> None:
+    assert_module_contract("register_cdfmc_ftd")
+
 
 @pytest.fixture
 def sample_device() -> Device:

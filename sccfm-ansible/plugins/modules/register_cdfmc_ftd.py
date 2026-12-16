@@ -11,7 +11,9 @@ short_description: Complete registration of a cdFMC-managed FTD device to SCC Fi
 description:
   - Completes the registration of an FTD device with its cdFMC manager after the CLI key has
     been pasted on the device. Call this module after C(cisco.sccfm.configure_manager) succeeds.
-  - Returns a transaction and waits for it to reach DONE status.
+  - Waits for the registration transaction to reach DONE status, then polls the device's
+    connectivity state until it reports ONLINE (up to 30 minutes), raising an error if it
+    never comes online. Callers using C(async) or a CI timeout should account for this.
 options:
   ftd_uid:
     description:
