@@ -112,19 +112,6 @@ _POLICY_ASSIGNMENTS_PATH = "assignment/policyassignments"
 #: policy details on a basic RAVPN setup.
 DEFAULT_GROUP_POLICY_NAME = "DfltGrpPolicy"
 
-#: PROVISIONAL (2026-12-15) - guessed from FMC's own "Devices -> Certificates"
-#: UI label (that exact wording is what the deploy-time "Trustpoint not
-#: enrolled" error's Action text points admins at), not yet confirmed
-#: against a live tenant. Creating an object/certenrollments object only
-#: defines the enrollment config; it still needs to be attached to a
-#: specific device before FMC will actually generate/install the trustpoint
-#: there, which is what this collection path is for.
-_DEVICE_CERTIFICATES_PATH = "devices/devicerecords/{device_id}/certificates"
-
-#: PROVISIONAL (2026-12-15) - guessed resource type for a device<->cert-
-#: enrollment association, not yet confirmed against a live tenant.
-_DEVICE_CERTIFICATE_TYPE = "Certificate"
-
 #: PROVISIONAL (2026-12-15) - guessed value for FMC devicerecord.license_caps
 #: that maps to the "Secure Client" smart-license entitlement referenced by
 #: the deploy-time "Device does not have Secure Client License" error
@@ -423,10 +410,10 @@ class FtdRaVpnService:
         create_self_signed_cert_enrollment follows a different,
         undocumented path that may require FMC to generate/sign the key
         pair on the device itself as a separate step this service doesn't
-        trigger (still unconfirmed - see that method and
-        enroll_certificate_on_device's docstrings). PKCS12 sidesteps that
-        question entirely: the complete key+cert bundle is generated here
-        and uploaded as-is, no device-side generation needed.
+        trigger (still unconfirmed - see that method's docstring). PKCS12
+        sidesteps that question entirely: the complete key+cert bundle is
+        generated here and uploaded as-is, no device-side generation
+        needed.
 
         Field names are guessed - see _PKCS12_CONTENT_FIELD/
         _PKCS12_PASSPHRASE_FIELD's module-level comment. Only
@@ -618,50 +605,33 @@ class FtdRaVpnService:
         return self._post(domain_uid, path, body)
 
     # ------------------------------------------------------------------
-    # Device-level prerequisites, both PROVISIONAL (2026-12-15) - added in
-    # response to deploy-time validation errors seen on a real Jenkins
-    # deploy run, not yet re-verified against a live deploy themselves:
-    #   - "Trustpoint not enrolled": object/certenrollments only defines the
-    #     enrollment config, it does not attach it to a device.
+    # Device-level prerequisite, PROVISIONAL (2026-12-15) - added in
+    # response to a deploy-time validation error seen on a real Jenkins
+    # deploy run, not yet re-verified against a live deploy itself:
     #   - "Device does not have Secure Client License": unrelated to the RA
     #     VPN policy objects entirely, a device-level smart-license
     #     entitlement that has to be present before RAVPN can deploy.
+    #
+    # There is deliberately no separate "enroll the trustpoint on the
+    # device" call here. An earlier attempt POSTed to a guessed
+    # devices/devicerecords/{id}/certenrollments collection to do that -
+    # CONFIRMED WRONG live (2026-12-16): certenrollments only exists under
+    # object/, there is no per-device nested collection by that name, and
+    # a GET against a real tenant's object/certenrollments shows the
+    # CertEnrollment object itself carries no device-association field at
+    # all (just certificateParameters/revocation/key/enrollmentType - see
+    # create_self_signed_cert_enrollment). The trustpoint instead gets
+    # attached at the POLICY level: create_ra_vpn_policy already sets
+    # accessInterfaceSettings.sslIdCertificate to the CertEnrollment
+    # reference, and FMC is expected to generate the device's actual
+    # trustpoint itself when that policy is assigned and deployed to the
+    # device - not yet re-confirmed live that this is sufficient on its
+    # own without any extra API call.
     # ------------------------------------------------------------------
 
     def get_device_record(self, domain_uid: str, device_id: str) -> dict[str, Any]:
         """Return the full devicerecord body for *device_id*."""
         return self._get(domain_uid, f"{_DEVICE_RECORDS_PATH}/{device_id}")
-
-    def find_device_certificate(
-        self, domain_uid: str, device_id: str, cert_enrollment_id: str
-    ) -> dict[str, Any] | None:
-        """Return the existing device<->cert-enrollment association for
-        *cert_enrollment_id* on *device_id*, or None if that trustpoint
-        hasn't been enrolled on this device yet."""
-        path = _DEVICE_CERTIFICATES_PATH.format(device_id=device_id)
-        for item in self._list(domain_uid, path):
-            if item.get("certEnrollment", {}).get("id") == cert_enrollment_id:
-                return item
-        return None
-
-    def enroll_certificate_on_device(
-        self, domain_uid: str, device_id: str, cert_ref: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Enroll *cert_ref* (an existing CertEnrollment object reference)
-        on *device_id* - idempotent: returns the existing association
-        unchanged if this trustpoint is already enrolled there.
-
-        This is the step that was missing entirely before: creating the
-        CertEnrollment object (create_self_signed_cert_enrollment) only
-        defines the enrollment's configuration, it does not, by itself,
-        generate/install an actual trustpoint on any device.
-        """
-        existing = self.find_device_certificate(domain_uid, device_id, cert_ref["id"])
-        if existing is not None:
-            return existing
-        path = _DEVICE_CERTIFICATES_PATH.format(device_id=device_id)
-        body = {"type": _DEVICE_CERTIFICATE_TYPE, "certEnrollment": cert_ref}
-        return self._post(domain_uid, path, body)
 
     def assign_secure_client_license(self, domain_uid: str, device_id: str) -> dict[str, Any]:
         """Add the Secure Client smart-license entitlement to *device_id*'s

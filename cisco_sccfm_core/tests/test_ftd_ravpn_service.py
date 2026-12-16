@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from cryptography.hazmat.primitives.serialization import pkcs12 as pkcs12_mod
-from scc_firewall_manager_sdk import DevicePage, EntityType
+from scc_firewall_manager_sdk import Device, DevicePage, EntityType
 
 from cisco_sccfm_core.services.inventory.ftd_ravpn_service import (
     DEFAULT_GROUP_POLICY_NAME,
@@ -77,11 +77,10 @@ SAMPLE_CONNECTION_PROFILE = {
 }
 
 
-def _make_cdfmc_manager(domain_uid: str = DOMAIN_UID) -> MagicMock:
-    manager = MagicMock()
-    manager.device_type = EntityType.CDFMC
-    manager.fmc_domain_uid = domain_uid
-    return manager
+def _make_cdfmc_manager(domain_uid: str = DOMAIN_UID) -> Device:
+    return Device(
+        name="Cloud-delivered FMC", device_type=EntityType.CDFMC, fmc_domain_uid=domain_uid
+    )
 
 
 @pytest.fixture
@@ -464,68 +463,10 @@ class TestCreateConnectionProfile:
 
 
 # ------------------------------------------------------------------
-# Device-level prerequisites (trustpoint enrollment, Secure Client license)
+# Device-level prerequisite (Secure Client license)
 # ------------------------------------------------------------------
 
 DEVICE_ID = "00505681-B560-0ed3-0000-021474840000"
-
-SAMPLE_DEVICE_CERTIFICATE = {
-    "id": "00505681-B560-0ed3-0000-021474841111",
-    "type": "Certificate",
-    "certEnrollment": _object_ref(SAMPLE_CERT_ENROLLMENT),
-}
-
-
-class TestFindDeviceCertificate:
-    def test_finds_existing_by_cert_enrollment_id(self, service: FtdRaVpnService) -> None:
-        with patch.object(
-            FtdRaVpnService,
-            "_http_request",
-            _stub_http([{"items": [SAMPLE_DEVICE_CERTIFICATE]}]),
-        ):
-            result = service.find_device_certificate(
-                DOMAIN_UID, DEVICE_ID, SAMPLE_CERT_ENROLLMENT["id"]
-            )
-        assert result == SAMPLE_DEVICE_CERTIFICATE
-
-    def test_returns_none_when_not_enrolled(self, service: FtdRaVpnService) -> None:
-        with patch.object(FtdRaVpnService, "_http_request", _stub_http([{"items": []}])):
-            result = service.find_device_certificate(
-                DOMAIN_UID, DEVICE_ID, SAMPLE_CERT_ENROLLMENT["id"]
-            )
-        assert result is None
-
-
-class TestEnrollCertificateOnDevice:
-    def test_noops_when_already_enrolled(self, service: FtdRaVpnService) -> None:
-        with patch.object(
-            FtdRaVpnService,
-            "_http_request",
-            _stub_http([{"items": [SAMPLE_DEVICE_CERTIFICATE]}]),
-        ):
-            result = service.enroll_certificate_on_device(
-                DOMAIN_UID, DEVICE_ID, _object_ref(SAMPLE_CERT_ENROLLMENT)
-            )
-        assert result == SAMPLE_DEVICE_CERTIFICATE
-
-    def test_posts_enrollment_when_missing(self, service: FtdRaVpnService) -> None:
-        captured: dict[str, Any] = {}
-
-        def fake_http(
-            self_inner: Any, *, url: str, method: str = "GET", data: Any = None
-        ) -> dict[str, Any]:
-            if method == "POST":
-                captured["body"] = json.loads(data)
-                return SAMPLE_DEVICE_CERTIFICATE
-            return {"items": []}
-
-        with patch.object(FtdRaVpnService, "_http_request", fake_http):
-            result = service.enroll_certificate_on_device(
-                DOMAIN_UID, DEVICE_ID, _object_ref(SAMPLE_CERT_ENROLLMENT)
-            )
-
-        assert result == SAMPLE_DEVICE_CERTIFICATE
-        assert captured["body"]["certEnrollment"] == _object_ref(SAMPLE_CERT_ENROLLMENT)
 
 
 class TestAssignSecureClientLicense:
