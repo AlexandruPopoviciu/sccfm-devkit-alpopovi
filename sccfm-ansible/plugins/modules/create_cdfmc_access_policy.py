@@ -28,9 +28,10 @@ options:
     type: str
   payload:
     description: >-
-      Raw FMC AccessPolicy fields to send when creating the policy (e.g. C(defaultAction),
-      C(description)). C(name) and C(type) in this dict, if present, are ignored/overridden.
-      Only used when the policy does not already exist.
+      Raw FMC AccessPolicy fields to send when creating the policy. C(defaultAction) is
+      required when the policy does not already exist (e.g. C(description) is optional).
+      C(name) and C(type) in this dict, if present, are ignored/overridden. Only used when
+      the policy does not already exist.
     required: false
     type: dict
     default: {}
@@ -139,14 +140,19 @@ def run_module() -> None:
 
     try:
         service = CdfmcAccessPolicyService(config=config)
-        existing_page = service.get_access_policies(domain_uid, limit=200)
-        existing = next((p for p in existing_page.items if p.name == name), None)
+        existing = service.find_access_policy_by_name(domain_uid, name)
 
         if existing is not None:
             module.exit_json(
                 changed=False,
                 msg=f"Access control policy '{name}' already exists",
                 access_policy={"uid": existing.uid, "name": existing.name},
+            )
+            return
+
+        if not payload.get("defaultAction"):
+            module.fail_json(
+                msg="payload.defaultAction is required when creating a new access " "control policy"
             )
             return
 

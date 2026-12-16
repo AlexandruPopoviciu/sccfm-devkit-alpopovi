@@ -14,6 +14,13 @@ description:
   - Idempotent - if the device is already a target of the policy's assignment,
     no write is made (C(changed=false)).
   - >-
+    cdFMC has no conditional-update mechanism for policy assignments (no ETag or
+    version check on the PUT), so running this module concurrently against the
+    same policy from multiple devices/plays can race and lose an update - one
+    assignment's read-modify-write can overwrite another's targets list. Use
+    C(throttle: 1) or C(run_once) with a loop over devices when assigning the
+    same policy to multiple devices in one play.
+  - >-
     WARNING: this module has not yet been exercised against a live cdFMC
     tenant. It mirrors FMC's documented "Policy Assignments" REST contract
     (the same assignment model used for NAT, QoS, health, and platform
@@ -54,6 +61,15 @@ EXAMPLES = r"""
     policy_name: "Lab Platform Settings"
     device_name: "vftd-a"
     profile: default
+
+- name: Assign the same policy to several devices without racing on the shared assignment
+  cisco.sccfm.assign_cdfmc_platform_settings_policy:
+    domain_uid: "{{ cdfmc_domain_uid }}"
+    policy_name: "Lab Platform Settings"
+    device_name: "{{ item }}"
+    profile: default
+  loop: "{{ device_names }}"
+  throttle: 1
 
 - name: Assign platform settings policy using shared authentication defaults
   hosts: localhost
@@ -140,8 +156,40 @@ def run_module() -> None:
 
     try:
         service = CdfmcPlatformSettingsPolicyService(config=config)
-        policy_uid = service.get_policy_uid_by_name(domain_uid=domain_uid, name=policy_name)
+        policy = service.find_platform_settings_policy_by_name(
+            domain_uid=domain_uid, name=policy_name
+        )
+        if policy is None:
+            raise ValueError(
+                f"Platform settings policy '{policy_name}' not found in cdFMC domain "
+                f"'{domain_uid}'."
+            )
         device_id = service.get_fmc_device_id(domain_uid=domain_uid, device_name=device_name)
+
+        existing_assignment = service.find_assignment_for_policy(domain_uid, policy.uid)
+        existing_target_ids = (
+            {t.get("id") for t in existing_assignment.get("targets", [])}
+            if existing_assignment is not None
+            else set()
+        )
+
+        if device_id in existing_target_ids:
+            module.exit_json(
+                changed=False,
+                msg=(
+                    f"Device '{device_name}' is already a target of platform "
+                    f"settings policy '{policy_name}'"
+                ),
+                assignment={
+                    "assignment_id": str(existing_assignment["id"]),
+                    "policy_uid": policy.uid,
+                    "policy_name": policy_name,
+                    "device_id": device_id,
+                    "target_ids": sorted(str(i) for i in existing_target_ids if i),
+                    "already_assigned": True,
+                },
+            )
+            return
 
         if module.check_mode:
             module.exit_json(
@@ -154,7 +202,9 @@ def run_module() -> None:
             )
             return
 
-        result = service.assign_policy_to_device(domain_uid, policy_uid, policy_name, device_id)
+        result = service.assign_policy_to_device(
+            domain_uid, policy.uid, policy_name, device_id, policy_type=policy.type
+        )
         module.exit_json(
             changed=not result.already_assigned,
             msg=(

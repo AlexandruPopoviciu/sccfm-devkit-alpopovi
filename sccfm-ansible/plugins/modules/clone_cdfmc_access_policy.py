@@ -155,8 +155,7 @@ def run_module() -> None:
 
     try:
         service = CdfmcAccessPolicyService(config=config)
-        existing_page = service.get_access_policies(domain_uid, limit=200)
-        existing = next((p for p in existing_page.items if p.name == clone_name), None)
+        existing = service.find_access_policy_by_name(domain_uid, clone_name)
 
         if existing is not None:
             module.exit_json(

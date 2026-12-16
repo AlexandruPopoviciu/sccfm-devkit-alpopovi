@@ -56,9 +56,7 @@ def test_clones_policy_when_clone_name_does_not_exist(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
-    existing_page = MagicMock()
-    existing_page.items = []
-    mock_service.get_access_policies.return_value = existing_page
+    mock_service.find_access_policy_by_name.return_value = None
     mock_service.clone_access_policy.return_value = _mock_policy(
         "clone-policy-1", "hydra-vftd-BPR-4-AC-BPR-2-4-5"
     )
@@ -67,7 +65,9 @@ def test_clones_policy_when_clone_name_does_not_exist(
     with pytest.raises(SystemExit):
         module_under_test.run_module()
 
-    mock_service.get_access_policies.assert_called_once_with("domain-1", limit=200)
+    mock_service.find_access_policy_by_name.assert_called_once_with(
+        "domain-1", "hydra-vftd-BPR-4-AC-BPR-2-4-5"
+    )
     mock_service.clone_access_policy.assert_called_once()
     call_args = mock_service.clone_access_policy.call_args
     assert call_args.args == ("domain-1", "source-policy-1", "hydra-vftd-BPR-4-AC-BPR-2-4-5")
@@ -90,9 +90,9 @@ def test_is_idempotent_when_clone_name_already_exists(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
-    existing_page = MagicMock()
-    existing_page.items = [_mock_policy("clone-policy-1", "hydra-vftd-BPR-4-AC-BPR-2-4-5")]
-    mock_service.get_access_policies.return_value = existing_page
+    mock_service.find_access_policy_by_name.return_value = _mock_policy(
+        "clone-policy-1", "hydra-vftd-BPR-4-AC-BPR-2-4-5"
+    )
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):
@@ -118,9 +118,7 @@ def test_check_mode_does_not_clone(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
-    existing_page = MagicMock()
-    existing_page.items = []
-    mock_service.get_access_policies.return_value = existing_page
+    mock_service.find_access_policy_by_name.return_value = None
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):

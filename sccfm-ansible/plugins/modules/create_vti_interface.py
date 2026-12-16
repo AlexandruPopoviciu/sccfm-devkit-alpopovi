@@ -52,12 +52,12 @@ options:
     type: str
   tunnel_type:
     description: >-
-      C(STATIC) assigns a fixed address via C(ip_address)/C(netmask).
-      C(DYNAMIC) is not yet supported by this module (no borrowed-IP support).
+      C(STATIC) assigns a fixed address via C(ip_address)/C(netmask). This is the only
+      tunnel type currently supported by this module (no borrowed-IP/DYNAMIC support).
     required: false
     type: str
     default: STATIC
-    choices: [STATIC, DYNAMIC]
+    choices: [STATIC]
   ipsec_mode:
     description: Address family carried over the tunnel.
     required: false
@@ -189,7 +189,7 @@ def build_argument_spec() -> dict[str, dict[str, Any]]:
             "type": "str",
             "required": False,
             "default": "STATIC",
-            "choices": ["STATIC", "DYNAMIC"],
+            "choices": ["STATIC"],
         },
         "ipsec_mode": {
             "type": "str",
@@ -221,17 +221,41 @@ def run_module() -> None:
     ip_address: str | None = params.get("ip_address")
     netmask: str | None = params.get("netmask")
 
-    if module.check_mode:
-        module.exit_json(
-            changed=True,
-            msg=f"Would create VTI tunnel_id={tunnel_id} on '{device_name}'",
-            virtual_tunnel_interface={},
+    if params["ipsec_mode"] == "ipv4" and not (ip_address and netmask):
+        module.fail_json(
+            msg="ip_address and netmask are required when ipsec_mode=ipv4 "
+            "(STATIC is the only supported tunnel_type)"
         )
         return
 
     try:
         service = FtdVirtualTunnelInterfaceService(config=config)
         device_id = service.get_fmc_device_id(domain_uid=domain_uid, device_name=device_name)
+        existing = service.find_vti_by_tunnel_id(
+            domain_uid=domain_uid, device_id=device_id, tunnel_id=tunnel_id
+        )
+
+        if existing is not None:
+            module.exit_json(
+                changed=False,
+                msg=f"VTI with tunnel_id={tunnel_id} already exists on '{device_name}'",
+                virtual_tunnel_interface={
+                    "id": existing.id,
+                    "name": existing.name,
+                    "ifname": existing.ifname,
+                    "tunnel_id": existing.tunnel_id,
+                    "enabled": existing.enabled,
+                },
+            )
+            return
+
+        if module.check_mode:
+            module.exit_json(
+                changed=True,
+                msg=f"Would create VTI tunnel_id={tunnel_id} on '{device_name}'",
+                virtual_tunnel_interface={},
+            )
+            return
 
         ipv4 = Ipv4Config(address=ip_address, netmask=netmask) if ip_address else None
 

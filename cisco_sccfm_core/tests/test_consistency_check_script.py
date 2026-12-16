@@ -316,3 +316,38 @@ def test_cli_ansible_alignment_normalizes_device_uids(
     issues = consistency_check.check_cli_ansible_alignment([cli_file])
 
     assert issues == []
+
+
+def test_sdk_call_kwargs_allows_generated_boilerplate_but_flags_unknown_kwargs(
+    tmp_path: Path,
+) -> None:
+    if not consistency_check._SDK_API_INDEX:
+        pytest.skip("scc_firewall_manager_sdk is required for this check")
+
+    service_path = _write_file(
+        tmp_path,
+        "service.py",
+        """
+        from scc_firewall_manager_sdk import InventoryApi
+
+
+        class Service:
+            def __init__(self) -> None:
+                self.inventory_api = InventoryApi(None)
+
+            def get_device_with_timeout(self, device_uid: str, remaining: float) -> None:
+                # A real business param plus the generated-boilerplate
+                # _request_timeout kwarg - must not be flagged.
+                self.inventory_api.get_device(device_uid=device_uid, _request_timeout=remaining)
+
+            def get_device_with_typo(self, device_uid: str) -> None:
+                # A genuinely unknown kwarg - must still be flagged.
+                self.inventory_api.get_device(device_uid=device_uid, bogus_kwarg="x")
+        """,
+    )
+
+    issues = consistency_check.check_sdk_api_call_kwargs(service_path)
+
+    assert len(issues) == 1
+    assert "bogus_kwarg" in issues[0].message
+    assert "_request_timeout" not in issues[0].message

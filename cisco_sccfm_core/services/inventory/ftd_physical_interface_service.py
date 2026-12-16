@@ -11,10 +11,12 @@ from typing import Any
 from scc_firewall_manager_sdk import ApiClient
 
 from cisco_sccfm_core import ApiClientFactory
+from cisco_sccfm_core.services.inventory.cdfmc_device_lookup import (
+    get_fmc_device_id as _get_fmc_device_id,
+)
 from cisco_sccfm_core.services.inventory.cdfmc_raw_request import cdfmc_raw_request
 from cisco_sccfm_core.types import ConfigLike
 
-_DEVICE_RECORDS_PATH = "/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}/devices/devicerecords"
 _PHYSICAL_INTERFACES_PATH = (
     "/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}"
     "/devices/devicerecords/{device_id}/physicalinterfaces"
@@ -23,7 +25,6 @@ _PHYSICAL_INTERFACE_PATH = (
     "/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}"
     "/devices/devicerecords/{device_id}/physicalinterfaces/{interface_id}"
 )
-_DEVICE_LOOKUP_LIMIT = 1000
 _INTERFACE_PAGE_SIZE = 100
 
 
@@ -59,25 +60,7 @@ class FtdPhysicalInterfaceService:
         self._api_client: ApiClient = ApiClientFactory().build(config)
 
     def get_fmc_device_id(self, *, domain_uid: str, device_name: str) -> str:
-        path = _DEVICE_RECORDS_PATH.format(domain_uid=domain_uid)
-        # cdFMC's "filter" match is not necessarily an exact name match, so a
-        # single generous page is fetched and then filtered for the exact
-        # name below rather than trusting the filter (or the first result)
-        # alone.
-        data = cdfmc_raw_request(
-            self._api_client,
-            method="GET",
-            resource_path=path,
-            query_params={"filter": f"name:{device_name}", "limit": _DEVICE_LOOKUP_LIMIT},
-        )
-        matches = [item for item in data.get("items", []) if item["name"] == device_name]
-        if not matches:
-            raise ValueError(f"Device '{device_name}' not found in cdFMC domain '{domain_uid}'")
-        if len(matches) > 1:
-            raise ValueError(
-                f"Multiple devices named '{device_name}' found in cdFMC domain '{domain_uid}'"
-            )
-        return str(matches[0]["id"])
+        return _get_fmc_device_id(self._api_client, domain_uid=domain_uid, device_name=device_name)
 
     def list_interfaces(
         self,

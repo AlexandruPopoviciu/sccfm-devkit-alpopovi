@@ -4,21 +4,23 @@
 
 from __future__ import annotations
 
-import json
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from scc_firewall_manager_sdk import ApiClient
 
 from cisco_sccfm_core import ApiClientFactory
+from cisco_sccfm_core.services.inventory.cdfmc_device_lookup import (
+    get_fmc_device_id as _get_fmc_device_id,
+)
+from cisco_sccfm_core.services.inventory.cdfmc_raw_request import cdfmc_raw_request
 from cisco_sccfm_core.types import ConfigLike
 
-_DEVICE_RECORDS_PATH = "/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}/devices/devicerecords"
 _VIRTUAL_TUNNEL_INTERFACES_PATH = (
     "/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}"
     "/devices/devicerecords/{device_id}/virtualtunnelinterfaces"
 )
+_VTI_PAGE_SIZE = 100
 
 # NOTE: Confirmed from the FMC API Explorer's documented request/response
 # schemas for the "virtualtunnelinterfaces" resource (not yet exercised
@@ -48,27 +50,7 @@ class FtdVirtualTunnelInterfaceService:
         self._api_client: ApiClient = ApiClientFactory().build(config)
 
     def get_fmc_device_id(self, *, domain_uid: str, device_name: str) -> str:
-        path = _DEVICE_RECORDS_PATH.format(domain_uid=domain_uid)
-        params = self._api_client.param_serialize(
-            method="GET",
-            resource_path=path,
-            path_params=None,
-            query_params={"filter": f"name:{device_name}", "limit": 1},
-            header_params={"Accept": "application/json"},
-            body=None,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
-        )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        data = json.loads(response.data)
-        items = data.get("items", [])
-        if not items:
-            raise ValueError(f"Device '{device_name}' not found in cdFMC domain '{domain_uid}'")
-        return str(items[0]["id"])
+        return _get_fmc_device_id(self._api_client, domain_uid=domain_uid, device_name=device_name)
 
     def list_vti_interfaces(
         self,
@@ -83,22 +65,12 @@ class FtdVirtualTunnelInterfaceService:
         query_params: dict[str, Any] = {"expanded": "true", "limit": limit, "offset": offset}
         if query is not None:
             query_params["filter"] = query
-        params = self._api_client.param_serialize(
+        data = cdfmc_raw_request(
+            self._api_client,
             method="GET",
             resource_path=path,
-            path_params=None,
             query_params=query_params,
-            header_params={"Accept": "application/json"},
-            body=None,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
         )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        data = json.loads(response.data)
         return [
             FtdVirtualTunnelInterface(
                 id=item["id"],
@@ -110,6 +82,27 @@ class FtdVirtualTunnelInterfaceService:
             )
             for item in data.get("items", [])
         ]
+
+    def find_vti_by_tunnel_id(
+        self, *, domain_uid: str, device_id: str, tunnel_id: int
+    ) -> FtdVirtualTunnelInterface | None:
+        """Read-only lookup of an existing VTI by tunnel_id.
+
+        Walks every page of VTIs on the device until a match is found or the
+        pages run out, rather than trusting a single page - mirrors
+        FtdSecurityZoneService.find_security_zone_by_name.
+        """
+        offset = 0
+        while True:
+            page = self.list_vti_interfaces(
+                domain_uid=domain_uid, device_id=device_id, limit=_VTI_PAGE_SIZE, offset=offset
+            )
+            match = next((vti for vti in page if vti.tunnel_id == tunnel_id), None)
+            if match is not None:
+                return match
+            if len(page) < _VTI_PAGE_SIZE:
+                return None
+            offset += _VTI_PAGE_SIZE
 
     def create_vti_interface(
         self,
@@ -133,15 +126,8 @@ class FtdVirtualTunnelInterfaceService:
         of creating a duplicate - mirroring create_security_zone's idempotency,
         since this resource has no natural unique key enforced client-side.
         """
-        existing = next(
-            (
-                vti
-                for vti in self.list_vti_interfaces(
-                    domain_uid=domain_uid, device_id=device_id, limit=100
-                )
-                if vti.tunnel_id == tunnel_id
-            ),
-            None,
+        existing = self.find_vti_by_tunnel_id(
+            domain_uid=domain_uid, device_id=device_id, tunnel_id=tunnel_id
         )
         if existing is not None:
             return False, existing
@@ -170,33 +156,20 @@ class FtdVirtualTunnelInterfaceService:
             body["securityZone"] = {"id": security_zone_uid, "type": "SecurityZone"}
 
         path = _VIRTUAL_TUNNEL_INTERFACES_PATH.format(domain_uid=domain_uid, device_id=device_id)
-        params = self._api_client.param_serialize(
+        created = cdfmc_raw_request(
+            self._api_client,
             method="POST",
             resource_path=path,
-            path_params=None,
-            query_params=None,
-            header_params={
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
             body=body,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
         )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        created: dict[str, Any] = json.loads(response.data) if response.data else {}
         if "id" not in created:
             # See configure_interface()'s equivalent check: a 2xx response
             # missing "id" means cdFMC did not actually create the VTI, not
             # just a trimmed response body - don't mask it as success.
             raise RuntimeError(
-                f"POST to {path} returned HTTP {response.status} but the "
-                f"response did not contain the created VTI's 'id' - the "
-                f"write was likely not applied. Response body: {created!r}"
+                f"POST to {path} succeeded but the response did not contain "
+                f"the created VTI's 'id' - the write was likely not applied. "
+                f"Response body: {created!r}"
             )
         return True, FtdVirtualTunnelInterface(
             id=created["id"],

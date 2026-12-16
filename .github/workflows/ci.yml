@@ -34,10 +34,14 @@ jobs:
 
       - name: Install pipx and Poetry
         run: |
-          python -m pip install --upgrade pip pipx
+          # GitHub's shared /opt/pipx fails pipx's permission check; use a private job directory.
+          export PIPX_HOME="${RUNNER_TEMP}/pipx" PIPX_BIN_DIR="${RUNNER_TEMP}/pipx-bin"
+          { echo "PIPX_HOME=${PIPX_HOME}"; echo "PIPX_BIN_DIR=${PIPX_BIN_DIR}"; } >> "$GITHUB_ENV"
+          echo "${PIPX_BIN_DIR}" >> "$GITHUB_PATH"
+          python -m pip install --upgrade pip "pipx==1.21.3"
           python -m pipx ensurepath
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          pipx install poetry
+          pipx install "poetry==2.5.3"
 
       - name: Install dependencies
         run: poetry install --no-interaction --with dev
@@ -164,10 +168,14 @@ jobs:
 
       - name: Install pipx and Poetry
         run: |
-          python -m pip install --upgrade pip pipx
+          # GitHub's shared /opt/pipx fails pipx's permission check; use a private job directory.
+          export PIPX_HOME="${RUNNER_TEMP}/pipx" PIPX_BIN_DIR="${RUNNER_TEMP}/pipx-bin"
+          { echo "PIPX_HOME=${PIPX_HOME}"; echo "PIPX_BIN_DIR=${PIPX_BIN_DIR}"; } >> "$GITHUB_ENV"
+          echo "${PIPX_BIN_DIR}" >> "$GITHUB_PATH"
+          python -m pip install --upgrade pip "pipx==1.21.3"
           python -m pipx ensurepath
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          pipx install poetry
+          pipx install "poetry==2.5.3"
 
       - name: Install dependencies
         run: poetry install --no-interaction --with dev
@@ -428,7 +436,9 @@ jobs:
               --exclude cisco-sccfm-devkit \
               > "${requirements}"
             test -s "${requirements}"
-            pipx run --spec "pip-audit==${PIP_AUDIT_VERSION}" pip-audit \
+            # Called once per artifact; pipx refuses to reuse a cached environment whose
+            # interpreter sits under the runner's group- and world-writable /opt.
+            pipx run --no-cache --spec "pip-audit==${PIP_AUDIT_VERSION}" pip-audit \
               --strict \
               --no-deps \
               --disable-pip \

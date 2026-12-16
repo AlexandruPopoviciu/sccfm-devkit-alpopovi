@@ -17,6 +17,7 @@ from cisco_sccfm_core.services.inventory.cdfmc_access_policy_service import (
 
 def _mock_api_response(data: dict[str, Any]) -> Mock:
     response = Mock()
+    response.status = 200
     response.data = json.dumps(data).encode("utf-8")
     response.read.return_value = None
     return response
@@ -199,7 +200,7 @@ def test_clone_access_policy_raises_on_timeout() -> None:
     service._api_client = api_client
 
     with patch(
-        "cisco_sccfm_core.services.inventory.cdfmc_access_policy_service.time.time",
+        "cisco_sccfm_core.services.inventory.cdfmc_access_policy_service.time.monotonic",
         side_effect=[0, 0, 100],
     ):
         with patch("cisco_sccfm_core.services.inventory.cdfmc_access_policy_service.time.sleep"):

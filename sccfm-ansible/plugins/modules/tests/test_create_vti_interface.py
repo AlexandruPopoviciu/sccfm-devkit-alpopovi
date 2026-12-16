@@ -67,6 +67,7 @@ def test_creates_vti_when_it_does_not_exist(
 
     mock_service = MagicMock()
     mock_service.get_fmc_device_id.return_value = "device-1"
+    mock_service.find_vti_by_tunnel_id.return_value = None
     mock_service.create_vti_interface.return_value = (True, _mock_vti("vti-1", "tunnel-5", 5))
     mock_service_class.return_value = mock_service
 
@@ -75,6 +76,9 @@ def test_creates_vti_when_it_does_not_exist(
 
     mock_service.get_fmc_device_id.assert_called_once_with(
         domain_uid="domain-1", device_name="vftd-a"
+    )
+    mock_service.find_vti_by_tunnel_id.assert_called_once_with(
+        domain_uid="domain-1", device_id="device-1", tunnel_id=5
     )
     mock_service.create_vti_interface.assert_called_once_with(
         "domain-1",
@@ -105,14 +109,16 @@ def test_is_idempotent_when_vti_already_exists(
 
     mock_service = MagicMock()
     mock_service.get_fmc_device_id.return_value = "device-1"
-    mock_service.create_vti_interface.return_value = (False, _mock_vti("vti-1", "tunnel-5", 5))
+    mock_service.find_vti_by_tunnel_id.return_value = _mock_vti("vti-1", "tunnel-5", 5)
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):
         module_under_test.run_module()
 
+    mock_service.create_vti_interface.assert_not_called()
     call_kwargs = mock_module_instance.exit_json.call_args[1]
     assert call_kwargs["changed"] is False
+    assert call_kwargs["virtual_tunnel_interface"]["id"] == "vti-1"
 
 
 @patch("plugins.modules.create_vti_interface.FtdVirtualTunnelInterfaceService")
@@ -126,6 +132,8 @@ def test_check_mode_does_not_create(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
+    mock_service.get_fmc_device_id.return_value = "device-1"
+    mock_service.find_vti_by_tunnel_id.return_value = None
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):
@@ -134,6 +142,30 @@ def test_check_mode_does_not_create(
     mock_service.create_vti_interface.assert_not_called()
     call_kwargs = mock_module_instance.exit_json.call_args[1]
     assert call_kwargs["changed"] is True
+
+
+@patch("plugins.modules.create_vti_interface.FtdVirtualTunnelInterfaceService")
+@patch("plugins.modules.create_vti_interface.AnsibleModule")
+def test_check_mode_reports_no_change_when_vti_already_exists(
+    mock_ansible_module_class: MagicMock,
+    mock_service_class: MagicMock,
+    mock_module_instance: MagicMock,
+) -> None:
+    mock_module_instance.check_mode = True
+    mock_ansible_module_class.return_value = mock_module_instance
+
+    mock_service = MagicMock()
+    mock_service.get_fmc_device_id.return_value = "device-1"
+    mock_service.find_vti_by_tunnel_id.return_value = _mock_vti("vti-1", "tunnel-5", 5)
+    mock_service_class.return_value = mock_service
+
+    with pytest.raises(SystemExit):
+        module_under_test.run_module()
+
+    mock_service.create_vti_interface.assert_not_called()
+    call_kwargs = mock_module_instance.exit_json.call_args[1]
+    assert call_kwargs["changed"] is False
+    assert call_kwargs["virtual_tunnel_interface"]["id"] == "vti-1"
 
 
 @patch("plugins.modules.create_vti_interface.FtdVirtualTunnelInterfaceService")
@@ -154,6 +186,28 @@ def test_fails_cleanly_when_device_not_found(
 
     call_kwargs = mock_module_instance.fail_json.call_args[1]
     assert "not found" in call_kwargs["msg"]
+
+
+@patch("plugins.modules.create_vti_interface.FtdVirtualTunnelInterfaceService")
+@patch("plugins.modules.create_vti_interface.AnsibleModule")
+def test_fails_when_ip_address_missing_for_ipv4_mode(
+    mock_ansible_module_class: MagicMock,
+    mock_service_class: MagicMock,
+    mock_module_instance: MagicMock,
+) -> None:
+    mock_module_instance.params["ip_address"] = None
+    mock_module_instance.params["netmask"] = None
+    mock_ansible_module_class.return_value = mock_module_instance
+
+    mock_service = MagicMock()
+    mock_service_class.return_value = mock_service
+
+    with pytest.raises(SystemExit):
+        module_under_test.run_module()
+
+    mock_service.get_fmc_device_id.assert_not_called()
+    call_kwargs = mock_module_instance.fail_json.call_args[1]
+    assert "ip_address and netmask are required" in call_kwargs["msg"]
 
 
 def test_build_argument_spec() -> None:

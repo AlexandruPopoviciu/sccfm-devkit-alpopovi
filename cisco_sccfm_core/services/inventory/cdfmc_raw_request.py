@@ -30,10 +30,13 @@ def cdfmc_raw_request(
     resource_path: str,
     query_params: dict[str, Any] | None = None,
     body: dict[str, Any] | None = None,
+    request_timeout_sec: float | None = None,
 ) -> dict[str, Any]:
     """Issue a raw cdFMC request and return the parsed JSON body.
 
-    Raises ApiException if the response status is not 2xx.
+    Raises ApiException if the response status is not 2xx. ``request_timeout_sec``
+    is forwarded to ApiClient.call_api() so a stalled read can't run past a
+    caller's own polling deadline.
     """
     header_params = {"Accept": "application/json"}
     if body is not None:
@@ -50,7 +53,7 @@ def cdfmc_raw_request(
         auth_settings=["bearerAuth"],
         collection_formats=None,
     )
-    response = api_client.call_api(*params)
+    response = api_client.call_api(*params, _request_timeout=request_timeout_sec)
     read_response: Callable[[], object] = response.read
     read_response()
     raw_body = response.data.decode("utf-8") if response.data else ""
