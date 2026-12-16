@@ -136,6 +136,7 @@ def test_check_mode_does_not_create(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
+    mock_service.find_endpoint_ftd_by_device_name.return_value = None
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):
@@ -145,6 +146,34 @@ def test_check_mode_does_not_create(
     mock_service.create_endpoint_extranet.assert_not_called()
     call_kwargs = mock_module_instance.exit_json.call_args[1]
     assert call_kwargs["changed"] is True
+
+
+@patch("plugins.modules.create_s2s_vpn_endpoint.FtdS2SVpnService")
+@patch("plugins.modules.create_s2s_vpn_endpoint.AnsibleModule")
+def test_check_mode_reports_no_change_when_endpoint_already_exists(
+    mock_ansible_module_class: MagicMock,
+    mock_service_class: MagicMock,
+    ftd_module_params: dict[str, Any],
+) -> None:
+    """Check mode must do a real lookup, not unconditionally report changed=True -
+    an endpoint that already exists must report changed=False even under --check."""
+    mock_module_instance = _mock_module_instance(ftd_module_params)
+    mock_module_instance.check_mode = True
+    mock_ansible_module_class.return_value = mock_module_instance
+
+    mock_service = MagicMock()
+    mock_service.find_endpoint_ftd_by_device_name.return_value = {
+        "id": "endpoint-1",
+        "device": {"name": "vftd-a"},
+    }
+    mock_service.create_endpoint_ftd.return_value = (False, _mock_endpoint("endpoint-1", "vftd-a"))
+    mock_service_class.return_value = mock_service
+
+    with pytest.raises(SystemExit):
+        module_under_test.run_module()
+
+    call_kwargs = mock_module_instance.exit_json.call_args[1]
+    assert call_kwargs["changed"] is False
 
 
 def test_build_argument_spec() -> None:

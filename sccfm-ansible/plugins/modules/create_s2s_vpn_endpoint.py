@@ -183,16 +183,23 @@ def run_module() -> None:
     endpoints_path: str = params["endpoints_path"]
     is_extranet = params.get("peer_ip_address") is not None
 
-    if module.check_mode:
-        module.exit_json(
-            changed=True,
-            msg="Would create S2S VPN endpoint",
-            endpoint={},
-        )
-        return
-
     try:
         service = FtdS2SVpnService(config=config)
+
+        if module.check_mode:
+            existing = (
+                service.find_endpoint_extranet_by_peer_ip(
+                    endpoints_path=endpoints_path, peer_ip_address=params["peer_ip_address"]
+                )
+                if is_extranet
+                else service.find_endpoint_ftd_by_device_name(
+                    endpoints_path=endpoints_path, device_name=params["device_name"]
+                )
+            )
+            if existing is None:
+                module.exit_json(changed=True, msg="Would create S2S VPN endpoint", endpoint={})
+                return
+
         if is_extranet:
             peer_ip = params["peer_ip_address"]
             changed, endpoint = service.create_endpoint_extranet(

@@ -218,14 +218,19 @@ def run_module() -> None:
 
     config = create_config(module)
     params = module.params
+    domain_uid: str = params["domain_uid"]
     name: str = params["name"]
-
-    if module.check_mode:
-        module.exit_json(changed=True, msg=f"Would create S2S VPN tunnel '{name}'", tunnel={})
-        return
 
     try:
         service = FtdS2SVpnService(config=config)
+
+        if (
+            module.check_mode
+            and service.find_tunnel_by_name(domain_uid=domain_uid, name=name) is None
+        ):
+            module.exit_json(changed=True, msg=f"Would create S2S VPN tunnel '{name}'", tunnel={})
+            return
+
         changed, tunnel = service.create_tunnel(
             params["domain_uid"],
             name=name,

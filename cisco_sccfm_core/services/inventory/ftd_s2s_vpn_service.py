@@ -4,18 +4,21 @@
 
 from __future__ import annotations
 
-import json
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from scc_firewall_manager_sdk import ApiClient
 
 from cisco_sccfm_core import ApiClientFactory
+from cisco_sccfm_core.services.inventory.cdfmc_device_lookup import (
+    get_fmc_device_id as _get_fmc_device_id,
+)
+from cisco_sccfm_core.services.inventory.cdfmc_raw_request import cdfmc_raw_request
 from cisco_sccfm_core.types import ConfigLike
 
-_DEVICE_RECORDS_PATH = "/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}/devices/devicerecords"
 _S2S_VPNS_PATH = "/v1/cdfmc/api/fmc_config/v1/domain/{domain_uid}/policy/ftds2svpns"
+_TUNNEL_PAGE_SIZE = 200
+_ENDPOINT_PAGE_SIZE = 200
 
 # NOTE: Field names and the overall creation sequence (POST bare topology ->
 # PUT ikeSettings -> PUT ipsecSettings -> POST endpoints, all driven off
@@ -66,49 +69,8 @@ class FtdS2SVpnService:
     def __init__(self, config: ConfigLike) -> None:
         self._api_client: ApiClient = ApiClientFactory().build(config)
 
-    def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        params = self._api_client.param_serialize(
-            method=method,
-            resource_path=path,
-            path_params=None,
-            query_params=None,
-            header_params={
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
-            body=body,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
-        )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        return json.loads(response.data) if response.data else {}
-
     def get_fmc_device_id(self, *, domain_uid: str, device_name: str) -> str:
-        path = _DEVICE_RECORDS_PATH.format(domain_uid=domain_uid)
-        params = self._api_client.param_serialize(
-            method="GET",
-            resource_path=path,
-            path_params=None,
-            query_params={"filter": f"name:{device_name}", "limit": 1},
-            header_params={"Accept": "application/json"},
-            body=None,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
-        )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        data = json.loads(response.data)
-        items = data.get("items", [])
-        if not items:
-            raise ValueError(f"Device '{device_name}' not found in cdFMC domain '{domain_uid}'")
-        return str(items[0]["id"])
+        return _get_fmc_device_id(self._api_client, domain_uid=domain_uid, device_name=device_name)
 
     def list_tunnels(
         self,
@@ -122,23 +84,30 @@ class FtdS2SVpnService:
         query_params: dict[str, Any] = {"expanded": "true", "limit": limit, "offset": offset}
         if query is not None:
             query_params["filter"] = query
-        params = self._api_client.param_serialize(
+        data = cdfmc_raw_request(
+            self._api_client,
             method="GET",
             resource_path=path,
-            path_params=None,
             query_params=query_params,
-            header_params={"Accept": "application/json"},
-            body=None,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
         )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        data = json.loads(response.data)
         return list(data.get("items", []))
+
+    def find_tunnel_by_name(self, *, domain_uid: str, name: str) -> dict[str, Any] | None:
+        """Read-only lookup of an existing S2S VPN topology by exact name, or None.
+
+        There is no server-side exact-name filter for this endpoint, so every
+        page of topologies in the domain is walked until a match is found or
+        the pages run out - mirrors CdfmcAccessPolicyService.find_access_policy_by_name.
+        """
+        offset = 0
+        while True:
+            page = self.list_tunnels(domain_uid=domain_uid, limit=_TUNNEL_PAGE_SIZE, offset=offset)
+            match = next((t for t in page if t.get("name") == name), None)
+            if match is not None:
+                return match
+            if len(page) < _TUNNEL_PAGE_SIZE:
+                return None
+            offset += _TUNNEL_PAGE_SIZE
 
     def create_tunnel(
         self,
@@ -161,14 +130,7 @@ class FtdS2SVpnService:
         Returns (changed, tunnel). tunnel.endpoints_path is the relative path
         to POST endpoints to via create_endpoint() below.
         """
-        existing = next(
-            (
-                t
-                for t in self.list_tunnels(domain_uid=domain_uid, limit=1000)
-                if t.get("name") == name
-            ),
-            None,
-        )
+        existing = self.find_tunnel_by_name(domain_uid=domain_uid, name=name)
         if existing is not None:
             endpoints = existing.get("endpoints", {})
             endpoints_self = endpoints.get("links", {}).get("self")
@@ -182,10 +144,11 @@ class FtdS2SVpnService:
             )
 
         create_path = _S2S_VPNS_PATH.format(domain_uid=domain_uid)
-        created = self._call(
-            "POST",
-            create_path,
-            {
+        created = cdfmc_raw_request(
+            self._api_client,
+            method="POST",
+            resource_path=create_path,
+            body={
                 "name": name,
                 "ikeV1Enabled": ikev1_enabled,
                 "ikeV2Enabled": ikev2_enabled,
@@ -212,7 +175,12 @@ class FtdS2SVpnService:
                     "manualPreSharedKey": ikev2_psk,
                     "policies": [{"id": uid} for uid in (ikev2_policy_uids or [])],
                 }
-            self._call("PUT", _relative_path_from_self_link(ike_settings_self), ike_body)
+            cdfmc_raw_request(
+                self._api_client,
+                method="PUT",
+                resource_path=_relative_path_from_self_link(ike_settings_self),
+                body=ike_body,
+            )
 
         if ipsec_settings_self:
             ipsec_body: dict[str, Any] = {
@@ -231,7 +199,12 @@ class FtdS2SVpnService:
                 ipsec_body["ikeV2IpsecProposal"] = [
                     {"id": uid} for uid in (ikev2_ipsec_proposal_uids or [])
                 ]
-            self._call("PUT", _relative_path_from_self_link(ipsec_settings_self), ipsec_body)
+            cdfmc_raw_request(
+                self._api_client,
+                method="PUT",
+                resource_path=_relative_path_from_self_link(ipsec_settings_self),
+                body=ipsec_body,
+            )
 
         if "id" not in created:
             raise RuntimeError(
@@ -259,23 +232,69 @@ class FtdS2SVpnService:
         query_params: dict[str, Any] = {"expanded": "true", "limit": limit, "offset": offset}
         if query is not None:
             query_params["filter"] = query
-        params = self._api_client.param_serialize(
+        data = cdfmc_raw_request(
+            self._api_client,
             method="GET",
             resource_path=endpoints_path,
-            path_params=None,
             query_params=query_params,
-            header_params={"Accept": "application/json"},
-            body=None,
-            post_params=None,
-            files=None,
-            auth_settings=["bearerAuth"],
-            collection_formats=None,
         )
-        response = self._api_client.call_api(*params)
-        read_response: Callable[[], object] = response.read
-        read_response()
-        data = json.loads(response.data)
         return list(data.get("items", []))
+
+    def find_endpoint_ftd_by_device_name(
+        self, *, endpoints_path: str, device_name: str
+    ) -> dict[str, Any] | None:
+        """Read-only lookup of an existing FTD-side endpoint by exact device name, or None.
+
+        Walks every page of endpoints until a match is found or the pages run
+        out - mirrors find_tunnel_by_name above.
+        """
+        offset = 0
+        while True:
+            page = self.list_endpoints(
+                endpoints_path=endpoints_path, limit=_ENDPOINT_PAGE_SIZE, offset=offset
+            )
+            match = next(
+                (
+                    e
+                    for e in page
+                    if not e.get("extranet", False)
+                    and e.get("device", {}).get("name") == device_name
+                ),
+                None,
+            )
+            if match is not None:
+                return match
+            if len(page) < _ENDPOINT_PAGE_SIZE:
+                return None
+            offset += _ENDPOINT_PAGE_SIZE
+
+    def find_endpoint_extranet_by_peer_ip(
+        self, *, endpoints_path: str, peer_ip_address: str
+    ) -> dict[str, Any] | None:
+        """Read-only lookup of an existing extranet endpoint by exact peer IP, or None.
+
+        Walks every page of endpoints until a match is found or the pages run
+        out - mirrors find_endpoint_ftd_by_device_name above.
+        """
+        offset = 0
+        while True:
+            page = self.list_endpoints(
+                endpoints_path=endpoints_path, limit=_ENDPOINT_PAGE_SIZE, offset=offset
+            )
+            match = next(
+                (
+                    e
+                    for e in page
+                    if e.get("extranet", False)
+                    and e.get("extranetInfo", {}).get("ipAddress") == peer_ip_address
+                ),
+                None,
+            )
+            if match is not None:
+                return match
+            if len(page) < _ENDPOINT_PAGE_SIZE:
+                return None
+            offset += _ENDPOINT_PAGE_SIZE
 
     def create_endpoint_ftd(
         self,
@@ -301,13 +320,8 @@ class FtdS2SVpnService:
         get_fmc_device_id calls) rather than trusting a passed-in id.
         """
         device_id = self.get_fmc_device_id(domain_uid=domain_uid, device_name=device_name)
-        existing = next(
-            (
-                e
-                for e in self.list_endpoints(endpoints_path=endpoints_path, limit=1000)
-                if not e.get("extranet", False) and e.get("device", {}).get("name") == device_name
-            ),
-            None,
+        existing = self.find_endpoint_ftd_by_device_name(
+            endpoints_path=endpoints_path, device_name=device_name
         )
         if existing is not None:
             return False, FtdS2SVpnEndpoint(
@@ -321,19 +335,15 @@ class FtdS2SVpnService:
             "device": {"id": device_id, "name": device_name},
             "interface": {"id": interface_uid},
         }
-        created = self._call("POST", endpoints_path, body)
+        created = cdfmc_raw_request(
+            self._api_client, method="POST", resource_path=endpoints_path, body=body
+        )
         if "id" not in created:
             # Re-check by listing (same idempotency match used above) before
             # concluding the write failed - but if it's genuinely not there,
             # raise with the actual response rather than masking it as success.
-            match = next(
-                (
-                    e
-                    for e in self.list_endpoints(endpoints_path=endpoints_path, limit=1000)
-                    if not e.get("extranet", False)
-                    and e.get("device", {}).get("name") == device_name
-                ),
-                None,
+            match = self.find_endpoint_ftd_by_device_name(
+                endpoints_path=endpoints_path, device_name=device_name
             )
             if match is None:
                 raise RuntimeError(
@@ -358,14 +368,8 @@ class FtdS2SVpnService:
     ) -> tuple[bool, FtdS2SVpnEndpoint]:
         """Create (or find idempotently by peer IP) the extranet (non-FTD peer) side of a
         tunnel endpoint."""
-        existing = next(
-            (
-                e
-                for e in self.list_endpoints(endpoints_path=endpoints_path, limit=1000)
-                if e.get("extranet", False)
-                and e.get("extranetInfo", {}).get("ipAddress") == peer_ip_address
-            ),
-            None,
+        existing = self.find_endpoint_extranet_by_peer_ip(
+            endpoints_path=endpoints_path, peer_ip_address=peer_ip_address
         )
         if existing is not None:
             return False, FtdS2SVpnEndpoint(
@@ -386,17 +390,13 @@ class FtdS2SVpnService:
                 "isDynamicIP": is_dynamic_ip,
             },
         }
-        created = self._call("POST", endpoints_path, body)
+        created = cdfmc_raw_request(
+            self._api_client, method="POST", resource_path=endpoints_path, body=body
+        )
         if "id" not in created:
             # Same re-check-before-raising approach as create_endpoint_ftd() above.
-            match = next(
-                (
-                    e
-                    for e in self.list_endpoints(endpoints_path=endpoints_path, limit=1000)
-                    if e.get("extranet", False)
-                    and e.get("extranetInfo", {}).get("ipAddress") == peer_ip_address
-                ),
-                None,
+            match = self.find_endpoint_extranet_by_peer_ip(
+                endpoints_path=endpoints_path, peer_ip_address=peer_ip_address
             )
             if match is None:
                 raise RuntimeError(

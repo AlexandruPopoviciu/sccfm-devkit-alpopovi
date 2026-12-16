@@ -110,6 +110,7 @@ def test_check_mode_does_not_create(
     mock_ansible_module_class.return_value = mock_module_instance
 
     mock_service = MagicMock()
+    mock_service.find_tunnel_by_name.return_value = None
     mock_service_class.return_value = mock_service
 
     with pytest.raises(SystemExit):
@@ -118,6 +119,33 @@ def test_check_mode_does_not_create(
     mock_service.create_tunnel.assert_not_called()
     call_kwargs = mock_module_instance.exit_json.call_args[1]
     assert call_kwargs["changed"] is True
+
+
+@patch("plugins.modules.create_s2s_vpn_tunnel.FtdS2SVpnService")
+@patch("plugins.modules.create_s2s_vpn_tunnel.AnsibleModule")
+def test_check_mode_reports_no_change_when_tunnel_already_exists(
+    mock_ansible_module_class: MagicMock,
+    mock_service_class: MagicMock,
+    mock_module_instance: MagicMock,
+) -> None:
+    """Check mode must do a real lookup, not unconditionally report changed=True -
+    a tunnel that already exists must report changed=False even under --check."""
+    mock_module_instance.check_mode = True
+    mock_ansible_module_class.return_value = mock_module_instance
+
+    mock_service = MagicMock()
+    mock_service.find_tunnel_by_name.return_value = {"id": "tunnel-1", "name": "vftd-a-to-vftd-b"}
+    mock_service.create_tunnel.return_value = (
+        False,
+        _mock_tunnel("tunnel-1", "vftd-a-to-vftd-b"),
+    )
+    mock_service_class.return_value = mock_service
+
+    with pytest.raises(SystemExit):
+        module_under_test.run_module()
+
+    call_kwargs = mock_module_instance.exit_json.call_args[1]
+    assert call_kwargs["changed"] is False
 
 
 @patch("plugins.modules.create_s2s_vpn_tunnel.FtdS2SVpnService")

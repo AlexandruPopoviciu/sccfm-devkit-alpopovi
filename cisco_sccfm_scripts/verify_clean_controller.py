@@ -18,7 +18,7 @@ from pathlib import Path
 
 _ANSIBLE_CORE = "ansible-core>=2.20,<2.22"
 _PROFILE_ERROR = "SCCFM profile 'default' not found"
-_EXPECTED_MODULES = 55
+_EXPECTED_MODULES = 57
 _EXPECTED_INVENTORY_PLUGINS = 1
 
 
