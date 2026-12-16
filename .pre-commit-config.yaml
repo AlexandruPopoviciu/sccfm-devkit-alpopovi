@@ -28,6 +28,7 @@ repos:
       - id: mypy
         additional_dependencies:
           - types-requests
+          - cryptography>=50.0.0,<51
         args:
           - --config-file=pyproject.toml
           - --strict

@@ -13,6 +13,7 @@ action_groups:
     - clear_asa_shun
     - clone_cdfmc_access_policy
     - configure_ftd_interface
+    - configure_ftd_ravpn
     - create_access_rule
     - create_cdfmc_access_policy
     - create_network_group
@@ -49,10 +50,12 @@ action_groups:
     - onboard_asa
     - onboard_cdfmc_ftd
     - onboard_cdfmc_ftd_ztp
+    - push_asa_secure_client_package
     - register_cdfmc_ftd
     - remove_asa_shun
     - remove_network_group_members
     - show_asa_shun
+    - sync_asa_device_config
     - trigger_asa_upgrade
     - trigger_ftd_upgrade
     - update_access_rule

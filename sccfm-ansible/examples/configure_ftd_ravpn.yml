@@ -1,0 +1,35 @@
+---
+# Configure a basic RA VPN policy + connection profile on a cdFMC-managed FTD
+#
+# RUN THIS PLAYBOOK:
+#   ansible-playbook examples/configure_ftd_ravpn.yml
+#
+# NOTE: this is PROVISIONAL (see configure_ftd_ravpn's module docs) - the
+# write operations (creating the policy container, connection profile, and
+# self-signed cert) have not yet been confirmed against a live device.
+# Only the read-only lookups this module depends on (group policy, security
+# zone, existing policies) were confirmed live as of 2026-12-07.
+
+- name: Configure RA VPN on a cdFMC-managed FTD
+  hosts: localhost
+  gather_facts: false
+
+  module_defaults:
+    group/cisco.sccfm.all:
+      profile: default
+
+  tasks:
+    - name: Configure a basic SSL-only RA VPN policy
+      cisco.sccfm.configure_ftd_ravpn:
+        name: "RAVPN-Policy"
+        connection_profile_name: "RAVPN-ConnectionProfile"
+        outside_security_zone: "Outside-Zone"
+        cert_name: "RAVPN-SelfSigned-Cert"
+      register: ravpn_result
+
+    - name: Display the resulting RA VPN policy and connection profile
+      ansible.builtin.debug:
+        msg:
+          domain_uid: "{{ ravpn_result.domain_uid }}"
+          ra_vpn_policy_id: "{{ ravpn_result.ra_vpn_policy.id | default('n/a') }}"
+          connection_profile_id: "{{ ravpn_result.connection_profile.id | default('n/a') }}"

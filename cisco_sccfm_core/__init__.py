@@ -29,6 +29,8 @@ from cisco_sccfm_core.services.inventory import (
     AsaUpgradeVersionService,
     AsaUserPasswordService,
     FtdCommandLineService,
+    FtdRaVpnNotFoundError,
+    FtdRaVpnService,
     InventoryService,
     ShunEntrySpec,
 )
@@ -84,6 +86,8 @@ __all__ = [
     "AsaUserPasswordService",
     "build_device_type_filter",
     "FtdCommandLineService",
+    "FtdRaVpnNotFoundError",
+    "FtdRaVpnService",
     "HealthService",
     "HealthStatus",
     "InventoryService",
